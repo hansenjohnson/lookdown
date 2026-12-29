@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# computers and editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+~$*
+
+# imagery, logs and scratch files kept beside the code (only read, never part of the program)
+/test_data/
+/test-data/
+/test-annotations/
+/_scratch/
+/projects/
+/exports/
+/cache/
+
+# never commit video, flight logs or archives by accident (the tests make their own)
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.lrf
+*.LRF
+*.srt
+*.SRT
+*.zip
+*.log
+
+# secrets
+.env

@@ -1,0 +1,46 @@
+"""Log importers. Each module turns one kind of file into plain arrays in SI units.
+
+To support a new kind of log, add a module with `sniff(path) -> bool` and `read(path) -> dict`
+and list it in LOGS or LIDARS below. Nothing outside this folder needs to change.
+
+A flight log is a dict of numpy arrays, all the same length:
+  t          seconds since 1970, on the log's own clock (treated as UTC)
+  lat, lon   degrees                height   meters above the launch point (barometer)
+  heading    camera heading, deg    pitch    camera pitch, deg (-90 = straight down)
+  roll       camera roll, deg       speed    m/s
+plus `meta`: a dict of plain values (format, rate_hz, local_offset_h or None, notes).
+
+A lidar log has t (UTC from its GPS), lat, lon, range_m, tilt, valid, and `meta`.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import airdata, lidar_box
+
+LOGS = {"airdata": airdata}
+LIDARS = {"lidar_box": lidar_box}
+
+
+class ImportProblem(Exception):
+    """A file that can't be used, with a reason a person can act on."""
+
+
+def identify(path: Path) -> tuple[str, str] | None:
+    """('log' | 'lidar', importer name), or None if no importer knows the file."""
+    for kind, group in (("log", LOGS), ("lidar", LIDARS)):
+        for name, mod in group.items():
+            try:
+                if mod.sniff(path):
+                    return kind, name
+            except OSError:
+                continue
+    return None
+
+
+def read(kind: str, name: str, path: Path) -> dict:
+    mod = (LOGS if kind == "log" else LIDARS)[name]
+    try:
+        return mod.read(path)
+    except (ValueError, KeyError, IndexError) as e:
+        raise ImportProblem(f"{path.name} couldn't be read: {e}") from e

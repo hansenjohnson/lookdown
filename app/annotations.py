@@ -1,0 +1,722 @@
+"""Annotations: what a person marked on the video.
+
+Only what was marked is stored: the clip, the frame, pixels of the original frame, and names.
+Times, positions, bearings, lengths and body condition are worked out each time from the flight,
+so a corrected clock or height corrects every annotation.
+
+There are two kinds of work, each in its own tab:
+
+Follows: a stretch of time when the drone has one animal in view, gone through on a regular grid of
+UTC moments (every 1 s by default), one step each. A follow is the observation period: the
+denominator for behaviour rates. At each step, in any order and all optional:
+  state       above water, below water or out of view (carried on from the step before)
+  points      body parts that can be seen: rostrum tip, blowholes, fluke notch, and "other" points
+              with a name of their own (a scar, say) so they can be followed from step to step
+  heading     one line down the midline, drawn from the head end: the longest straight stretch visible
+  behaviours  at their own frame (a blow, flukes out…); each belongs to the step whose moment it is nearest
+  note
+Anything not marked was not seen at that step.
+
+Measurements: on any frame, of an animal or of a calibration object.
+  body_condition   the midline from rostrum tip to fluke notch (optionally a smooth curve), landmarks,
+                   widths every few percent of the length, and quality grades (Christiansen et al. 2018)
+  head_length      rostrum tip to blowholes
+  other            any line of two or more points, with a name of its own
+  calibration      a known object (a rod, a vessel's beam…): its two ends
+
+Every record says who made it and where it came from ("source"): "manual" now; later, predictions
+from dead reckoning or a detector ("predicted:<method>"), and whether a person accepted or corrected them.
+"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+
+from .config import write_json
+
+FORMAT = 2
+STATES = ("above", "below", "out")
+SOURCES = re.compile(r"^(manual|predicted:[\w.-]+|accepted:[\w.-]+|corrected:[\w.-]+)$")
+# keys the program uses while following: moving through the video, states, body parts, heading, note, layers
+FOLLOW_KEYS = {" ", ",", ".", "escape", "delete", "backspace", "arrowleft", "arrowright", "arrowup", "arrowdown", "enter",
+               "a", "z", "v", "1", "2", "3", "4", "5", "h", "n", "l", "[", "]", "{", "}"}
+PARTS = [  # the body parts a follow can mark; "other" points carry a name
+    {"id": "rostrum", "name": "Rostrum tip", "key": "1", "color": "#ff4d4d"},
+    {"id": "blowholes", "name": "Blowholes", "key": "2", "color": "#4dd26b"},
+    {"id": "fluke_notch", "name": "Fluke notch", "key": "3", "color": "#4d8dff"},
+    # roughly where the animal is, when it's far off or no part can be made out: a position, never used for speed
+    {"id": "approximate", "name": "Approximate", "key": "4", "color": "#c9c9c9"},
+    {"id": "other", "name": "Other point", "key": "5", "color": "#ff9f40"},
+]
+LANDMARKS = [  # a body condition measurement's landmarks, in the order they're asked for, with their keys
+    {"id": "blowholes", "name": "Blowholes (forward apex)", "key": "1"},
+    {"id": "eye_l", "name": "Eye callosity, left", "key": "2"},
+    {"id": "eye_r", "name": "Eye callosity, right", "key": "3"},
+    {"id": "peduncle", "name": "Peduncle, narrowest point", "key": "4"},
+    {"id": "fluke_r", "name": "Fluke tip, right", "key": "5"},
+    {"id": "fluke_l", "name": "Fluke tip, left", "key": "6"},
+]
+ORIENTATIONS = [  # which way the animal lies in the picture
+    {"id": "dorsal", "name": "Back (dorsal)"},
+    {"id": "right", "name": "Right side"},
+    {"id": "left", "name": "Left side"},
+    {"id": "ventral", "name": "Belly up (ventral)"},
+]
+# which quality grades count for which measures: a poor grade only leaves out what it bears on
+GRADE_USE = {
+    "length": ["focus", "straightness", "arch", "pitch", "length"],
+    "body": ["focus", "straightness", "roll", "arch", "pitch", "length", "width"],
+    "landmarks": ["focus", "roll", "arch", "pitch"],
+}
+GRADE_GROUPS = {"length": "Length", "body": "Widths, volume, SA, BAI", "landmarks": "Landmark distances"}
+# quality grades for body condition photographs: Christiansen et al. (2018), MEPS 592, Supplement Table S1
+GRADES = [
+    {"id": "focus", "letter": "A", "name": "Camera focus",
+     "levels": ["Sharp, with the contour of the body clearly visible.", "Blurry, but the contour can still be made out.",
+                "Too blurry to make out the contour."]},
+    {"id": "straightness", "letter": "B", "name": "Body straightness",
+     "levels": ["The midline crosses the peduncle closer to its centre than its edges.",
+                "The midline crosses the peduncle closer to its edges, but not outside it.", "The midline crosses outside the peduncle."]},
+    {"id": "roll", "letter": "C", "name": "Body roll",
+     "levels": ["The blowhole is in line with the midline.", "The blowhole is slightly off the midline (under 1/3 of the eye width).",
+                "The blowhole is well off the midline (over 1/3 of the eye width)."]},
+    {"id": "arch", "letter": "D", "name": "Body arch",
+     "levels": ["No visible arching: lying flat in the water.", "The head or peduncle/tail is slightly lifted or dropped.",
+                "The head or peduncle/tail is well lifted or dropped, or both slightly."]},
+    {"id": "pitch", "letter": "E", "name": "Body pitch",
+     "levels": ["The body axis is not angled vertically.", "The body axis is angled slightly up or down.",
+                "The body axis is angled well up or down."]},
+    {"id": "length", "letter": "F", "name": "Body length measurability",
+     "levels": ["Rostrum tip and fluke notch both clearly visible.", "One is unclear or partly hidden, but can be approximated.",
+                "Not visible: spray, water distortion, another animal or object, or too deep."]},
+    {"id": "width", "letter": "G", "name": "Body width measurability",
+     "levels": ["The body contour is clearly visible.", "Mostly visible; missing parts can be reliably extrapolated.",
+                "Unclear or hidden so that the contour can't be extrapolated."]},
+]
+ANIMAL_MEASURES = [
+    {"id": "body_condition", "name": "Body condition", "key": "w", "color": "#4de1ff"},
+    {"id": "head_length", "name": "Head length", "key": "k", "color": "#ffe14d", "note": "Rostrum tip to blowholes."},
+    {"id": "other", "name": "Other measurement", "key": "e", "color": "#ff66e0"},
+]
+CALIBRATION_COLOR = "#ffffff"
+
+DEFAULT_TEMPLATE = {
+    "follow": {
+        "parts": PARTS,
+        "heading": {"name": "Heading", "key": "h", "color": "#ffd54d"},
+        "behaviors": [
+            {"id": "blow", "name": "Blow", "key": "b", "color": "#9fd8ff"},
+            {"id": "flukes_out", "name": "Flukes out", "key": "f", "color": "#ff4da6"},
+            {"id": "mouth_open", "name": "Mouth open", "key": "m", "color": "#ffb347"},
+            {"id": "flipper_slap", "name": "Flipper slap", "key": "p", "color": "#e07bff"},
+            {"id": "head_push", "name": "Head push", "key": "x", "color": "#c9a0ff"},
+            {"id": "other", "name": "Other behavior", "key": "o", "color": "#d0d0d0"},
+        ],
+        # the step's position is the first of these that was marked; speeds only use steps that marked the same part
+        "position_order": ["blowholes", "rostrum", "fluke_notch", "approximate"],
+    },
+    "measure": {
+        "calibration": [
+            {"id": "rod", "name": "Calibration rod", "known_m": 1.24},
+            {"id": "vessel_beam", "name": "Vessel beam", "known_m": None},
+            {"id": "deck_object", "name": "Object on deck", "known_m": None},
+            {"id": "other_object", "name": "Other object", "known_m": None},
+        ],
+        "width_step_pct": 5,
+        "curve": False,                       # a smooth curve through the midline points, as MorphoMetriX can
+        "volume_method": "circle",            # circular or elliptical frustums (CollatriX)
+        "volume_range": [5, 95],              # percent of length
+        "hw_ratios": {},                      # height:width at each percent, for the elliptical method
+        "bai_method": "parabola",             # body area index and surface area: a fitted parabola, or trapezoids
+        "bai_range": [20, 70],
+        "volume_min_widths": 3,               # body volume needs at least this many widths measured …
+        "volume_min_range": [20, 70],         # … in this stretch of the body
+        "exclude_grade": 3,                   # averages leave out a measure when a grade that bears on it is this poor (None: keep all)
+        "grade_use": GRADE_USE,
+    },
+}
+
+
+class AnnotationError(Exception):
+    pass
+
+
+def _bad(msg):
+    raise AnnotationError(msg)
+
+
+# ---------------------------------------------------------------- the template
+def _name(r, n=60):
+    v = str(r.get("name", "")).strip()[:n]
+    if not v:
+        _bad("Every definition needs a name.")
+    return v
+
+
+def _color(v, name):
+    v = str(v or "#ffffff")
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+        _bad(f"The color of “{name}” isn't a #rrggbb color.")
+    return v
+
+
+def _rid(r, name, ids):
+    rid = str(r.get("id") or "").strip() or re.sub(r"\W+", "_", name.lower()).strip("_") or "x"
+    base, n = rid, 2
+    while rid in ids:
+        rid, n = f"{base}_{n}", n + 1
+    ids.add(rid)
+    return rid
+
+
+def _pct(v, what, lo=0.0, hi=100.0):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        _bad(f"{what} must be a number.")
+    if not lo <= x <= hi:
+        _bad(f"{what} must be from {lo:g} to {hi:g}.")
+    return x
+
+
+def check_template(t: dict, in_use: dict[str, int]) -> dict:
+    """A cleaned copy of a template, or AnnotationError saying what's wrong. in_use: behaviour or calibration id -> count."""
+    t = merged(t)
+    f, m = t["follow"], t["measure"]
+    out = {"follow": {}, "measure": {}}
+    parts = {p["id"]: p for p in PARTS}
+    out["follow"]["parts"] = [{**parts[p["id"]], "color": _color(p.get("color"), parts[p["id"]]["name"])}
+                              for p in f.get("parts", PARTS) if p.get("id") in parts]
+    if len(out["follow"]["parts"]) != len(PARTS):
+        _bad("The body parts can't be added to or removed.")
+    hd = f.get("heading") or {}
+    out["follow"]["heading"] = {"name": str(hd.get("name") or "Heading")[:60], "key": "h", "color": _color(hd.get("color"), "Heading")}
+    ids, keys = set(), {}
+    out["follow"]["behaviors"] = []
+    for r in f.get("behaviors") or []:
+        name = _name(r)
+        rid = _rid(r, name, ids)
+        key = str(r.get("key") or "").strip().lower()[:1]
+        if key:
+            if key in FOLLOW_KEYS:
+                _bad(f"The key “{key.upper()}” is already used while following (states, body parts, heading, note or moving).")
+            if key in keys:
+                _bad(f"“{name}” and “{keys[key]}” have the same key, “{key.upper()}”.")
+            keys[key] = name
+        out["follow"]["behaviors"].append({"id": rid, "name": name, "key": key, "color": _color(r.get("color"), name)})
+    order = [p for p in (f.get("position_order") or []) if p in parts and p not in ("other", "approximate")]
+    out["follow"]["position_order"] = (order or ["blowholes", "rostrum", "fluke_notch"]) + ["approximate"]      # approximate always last
+    cal, ids = [], set()
+    for r in m.get("calibration") or []:
+        name = _name(r)
+        k = r.get("known_m")
+        if k in (None, ""):
+            k = None
+        else:
+            k = _pct(k, f"The known length of “{name}”", 0.001, 500)
+        cal.append({"id": _rid(r, name, ids), "name": name, "known_m": k})
+    out["measure"]["calibration"] = cal
+    step = _pct(m.get("width_step_pct", 5), "The width spacing", 1, 25)
+    if abs(100 / step - round(100 / step)) > 1e-6:
+        _bad("The width spacing must divide 100 evenly (1, 2, 2.5, 4, 5, 10, 12.5, 20 or 25%).")
+    out["measure"]["width_step_pct"] = step
+    out["measure"]["curve"] = bool(m.get("curve"))
+    if m.get("volume_method") not in ("circle", "ellipse"):
+        _bad("The body volume method is circle or ellipse.")
+    if m.get("bai_method") not in ("parabola", "trapezoid"):
+        _bad("The body area index method is parabola or trapezoid.")
+    out["measure"]["volume_method"], out["measure"]["bai_method"] = m["volume_method"], m["bai_method"]
+    for k, what in (("volume_range", "body volume"), ("bai_range", "body area index")):
+        r = m.get(k)
+        if not isinstance(r, (list, tuple)) or len(r) != 2:
+            _bad(f"The {what} range is a lower and an upper percent of length.")
+        lo, hi = _pct(r[0], f"The {what} range"), _pct(r[1], f"The {what} range")
+        if hi - lo < 2 * step - 1e-9:
+            _bad(f"The {what} range must cover at least two width spacings.")
+        out["measure"][k] = [lo, hi]
+    ratios = {}
+    for k, v in (m.get("hw_ratios") or {}).items():
+        if v in (None, ""):
+            continue
+        ratios[str(round(_pct(k, "A height:width ratio's place"), 3))] = _pct(v, "A height:width ratio", 0.01, 5)
+    out["measure"]["hw_ratios"] = dict(sorted(ratios.items(), key=lambda kv: float(kv[0])))
+    if out["measure"]["volume_method"] == "ellipse" and len(ratios) < 2:
+        _bad("The elliptical body volume needs height:width ratios along the body. Enter them, or use the circular method.")
+    g = m.get("exclude_grade")
+    out["measure"]["exclude_grade"] = None if g in (None, "", 0, "0") else int(_pct(g, "The grade to leave out", 2, 3))
+    out["measure"]["volume_min_widths"] = int(_pct(m.get("volume_min_widths", 3), "The widths body volume needs", 0, 99))
+    r = m.get("volume_min_range") or [20, 70]
+    if not isinstance(r, (list, tuple)) or len(r) != 2 or _pct(r[0], "Where those widths are") >= _pct(r[1], "Where those widths are"):
+        _bad("Where body volume needs its widths is a lower and a higher percent of length.")
+    out["measure"]["volume_min_range"] = [float(r[0]), float(r[1])]
+    gu = m.get("grade_use") or GRADE_USE
+    ok = {d["id"] for d in GRADES}
+    if not isinstance(gu, dict) or set(gu) != set(GRADE_USE) or any(not isinstance(v, list) or set(v) - ok for v in gu.values()):
+        _bad("Which grades count for which measures isn't valid.")
+    out["measure"]["grade_use"] = {k: [d["id"] for d in GRADES if d["id"] in gu[k]] for k in GRADE_USE}
+    gone = [f"{k} ({n})" for k, n in in_use.items() if n and k not in
+            {b["id"] for b in out["follow"]["behaviors"]} | {c["id"] for c in cal} | {"body_condition", "head_length", "other"}]
+    if gone:
+        _bad("These are still used by annotations, so they can't be removed: " + ", ".join(gone) + ".")
+    return out
+
+
+def merged(t: dict | None) -> dict:
+    """A template with every setting there: the defaults under whatever the project has.
+    A project from before 0.10 (parts, lines and events) gets the defaults."""
+    t = t or {}
+    if "measure" not in t or "parts" in t:
+        t = {}
+    d = json.loads(json.dumps(DEFAULT_TEMPLATE))
+    out = {"follow": {**d["follow"], **(t.get("follow") or {})}, "measure": {**d["measure"], **(t.get("measure") or {})}}
+    # the body parts are the program's own: a project keeps only its colors (and gets any parts added since)
+    mine = {p.get("id"): p for p in out["follow"].get("parts") or []}
+    out["follow"]["parts"] = [{**p, "color": mine.get(p["id"], {}).get("color", p["color"])} for p in PARTS]
+    order = [p for p in out["follow"].get("position_order") or [] if p not in ("other", "approximate")]
+    out["follow"]["position_order"] = (order or ["blowholes", "rostrum", "fluke_notch"]) + ["approximate"]
+    out["measure"]["grade_use"] = {**d["measure"]["grade_use"], **(out["measure"].get("grade_use") or {})}
+    return out
+
+
+def behavior_def(template: dict, bid: str) -> dict | None:
+    return next((b for b in template["follow"]["behaviors"] if b["id"] == bid), None)
+
+
+def calibration_def(template: dict, cid: str) -> dict | None:
+    return next((c for c in template["measure"]["calibration"] if c["id"] == cid), None)
+
+
+# ---------------------------------------------------------------- one flight's annotations
+def _id(p):
+    return p + secrets.token_hex(4)
+
+
+def _source(v) -> str:
+    v = str(v or "manual")
+    if not SOURCES.match(v):
+        _bad("Unknown source for an annotation.")
+    return v
+
+
+def _step(v) -> float:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        _bad("The step must be a number of seconds.")
+    if not 0.1 <= x <= 60:
+        _bad("The step must be from 0.1 to 60 seconds.")
+    return round(x, 3)
+
+
+def _label(v, what="A name", n=40) -> str:
+    v = str(v or "").strip()[:n]
+    if not v:
+        _bad(f"{what} is needed.")
+    return v
+
+
+class Store:
+    def __init__(self, folder: Path, fid: str):
+        self.path = folder / "annotations" / f"{fid}.json"
+        empty = {"format": FORMAT, "flight": fid, "animals": [], "follows": [], "steps": [], "behaviors": [], "measurements": []}
+        try:
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.data = empty
+        except (OSError, ValueError) as e:
+            raise AnnotationError(f"The annotations file {self.path.name} can't be read: {e}. It hasn't been changed.") from e
+        if self.data.get("format") == 1:
+            # Before 0.10: a different way of annotating. Kept beside, under another name, and started afresh.
+            old = self.path.with_name(f"{fid}.before-0.10.json")
+            if not old.exists():
+                self.path.replace(old)
+            self.data = empty
+        if self.data.get("format") != FORMAT:
+            raise AnnotationError(f"{self.path.name} is in format {self.data.get('format')}, and this version reads {FORMAT}.")
+        for k, v in empty.items():
+            self.data.setdefault(k, v if not isinstance(v, list) else [])
+
+    def save(self):
+        write_json(self.path, self.data)
+
+    def counts(self) -> dict:
+        """How many records use each behaviour, measurement kind and calibration object."""
+        n = {}
+        for x in self.data["behaviors"]:
+            n[x["type"]] = n.get(x["type"], 0) + 1
+        for x in self.data["measurements"]:
+            n[x["type"]] = n.get(x["type"], 0) + 1
+        return n
+
+    # -------------------------------------------------------- animals
+    def animal(self, aid):
+        a = next((x for x in self.data["animals"] if x["id"] == aid), None)
+        if a is None:
+            _bad("That animal isn't in this flight.")
+        return a
+
+    def add_animal(self, label: str, catalog: str = "") -> dict:
+        label = str(label).strip()[:20]
+        if not label:
+            used = {a["label"] for a in self.data["animals"]}
+            label = next(c for c in (chr(65 + i % 26) + ("" if i < 26 else str(i // 26)) for i in range(1000)) if c not in used)
+        if any(a["label"] == label for a in self.data["animals"]):
+            _bad(f"This flight already has an animal called {label}.")
+        a = {"id": _id("a"), "label": label, "catalog": str(catalog).strip()[:40], "notes": ""}
+        self.data["animals"].append(a)
+        self.save()
+        return a
+
+    def update_animal(self, aid: str, changes: dict) -> dict:
+        a = self.animal(aid)
+        for k in ("label", "catalog", "notes"):
+            if k in changes:
+                v = str(changes[k]).strip()[:20 if k == "label" else 40 if k == "catalog" else 2000]
+                if k == "label":
+                    if not v:
+                        _bad("An animal needs a label.")
+                    if any(x["label"] == v and x["id"] != aid for x in self.data["animals"]):
+                        _bad(f"This flight already has an animal called {v}.")
+                a[k] = v
+        self.save()
+        return a
+
+    def remove_animal(self, aid: str):
+        self.animal(aid)
+        n = sum(1 for b in self.follows if b["animal"] == aid) + sum(1 for m in self.measurements if m.get("animal") == aid)
+        if n:
+            _bad(f"This animal has {n} follow{'s' if n > 1 else ''} or measurement{'s' if n > 1 else ''}. Delete them first.")
+        self.data["animals"] = [a for a in self.data["animals"] if a["id"] != aid]
+        self.save()
+
+    # -------------------------------------------------------- pieces
+    def _moment(self, m: dict, clips: dict) -> dict:
+        c = clips.get(m.get("clip"))
+        if not c:
+            _bad("That clip isn't in this flight.")
+        try:
+            frame, media_s = int(m["frame"]), float(m["media_s"])
+        except (KeyError, TypeError, ValueError):
+            _bad("An annotation needs a frame and a time.")
+        if not 0 <= media_s <= c["media"]["duration"] + 1 or frame < 0:
+            _bad("That time isn't in the clip.")
+        return {"clip": c["id"], "frame": frame, "media_s": round(media_s, 6)}
+
+    @staticmethod
+    def _pt(p, c) -> list:
+        try:
+            x, y = float(p[0]), float(p[1])
+        except (TypeError, ValueError, IndexError):
+            _bad("A point isn't a pair of numbers.")
+        if not (-1 <= x <= c["media"]["width"] + 1 and -1 <= y <= c["media"]["height"] + 1):
+            _bad("A point is outside the picture.")
+        return [round(x, 2), round(y, 2)]
+
+    def _pts(self, pts, lo, hi, c) -> list:
+        if not isinstance(pts, list) or not lo <= len(pts) <= hi:
+            _bad("That has the wrong number of points.")
+        return [self._pt(p, c) for p in pts]
+
+    def _named(self, d, c, allowed=None, n=12) -> dict:
+        if d in (None, ""):
+            return {}
+        if not isinstance(d, dict) or len(d) > n:
+            _bad("Named points are a few names, each with a point.")
+        out = {}
+        for k, p in d.items():
+            k = str(k).strip()[:40]
+            if not k or (allowed is not None and k not in allowed):
+                _bad(f"“{k}” isn't a point that can be marked here.")
+            if p:
+                out[k] = self._pt(p, c)
+        return out
+
+    # -------------------------------------------------------- follows and their steps
+    @property
+    def follows(self) -> list:
+        return self.data["follows"]
+
+    @property
+    def steps(self) -> list:
+        return self.data["steps"]
+
+    @property
+    def behaviors(self) -> list:
+        return self.data["behaviors"]
+
+    @property
+    def measurements(self) -> list:
+        return self.data["measurements"]
+
+    def follow(self, fid: str) -> dict:
+        b = next((x for x in self.follows if x["id"] == fid), None)
+        if b is None:
+            _bad("That follow isn't there any more.")
+        return b
+
+    def add_follow(self, raw: dict, clips: dict, annotator: str) -> dict:
+        self.animal(raw.get("animal"))
+        b = {"id": raw.get("id") or _id("w"), "animal": raw["animal"], "start": self._moment(raw["start"], clips),
+             "end": self._moment(raw["end"], clips) if raw.get("end") else None, "interval_s": _step(raw.get("interval_s", 1.0)),
+             "annotator": str(raw.get("annotator") or annotator)[:60], "created": raw.get("created") or time.time(),
+             "note": str(raw.get("note", ""))[:2000]}
+        if any(x["id"] == b["id"] for x in self.follows):
+            _bad("A follow with that id is already there.")
+        self._order(b)
+        self.follows.append(b)
+        self.save()
+        return b
+
+    def update_follow(self, fid: str, changes: dict, clips: dict) -> dict:
+        b = self.follow(fid)
+        new = dict(b)
+        for k, v in changes.items():
+            if k in ("start", "end"):
+                new[k] = self._moment(v, clips) if v else None
+                if k == "start" and not v:
+                    _bad("A follow needs a start.")
+            elif k == "interval_s":
+                if any(x["follow"] == fid for x in self.steps):
+                    _bad("The step can't change once the follow has steps: they would move.")
+                new["interval_s"] = _step(v)
+            elif k == "note":
+                new["note"] = str(v)[:2000]
+            else:
+                _bad(f"{k} can't be changed.")
+        self._order(new)
+        b.clear()
+        b.update(new)
+        self.save()
+        return b
+
+    @staticmethod
+    def _order(b):
+        e = b.get("end")
+        if e and e["clip"] == b["start"]["clip"] and e["media_s"] <= b["start"]["media_s"]:
+            _bad("A follow's end has to be after its start.")
+
+    def remove_follow(self, fid: str) -> dict:
+        b = self.follow(fid)
+        self.data["follows"] = [x for x in self.follows if x["id"] != fid]
+        self.data["steps"] = [x for x in self.steps if x["follow"] != fid]
+        self.data["behaviors"] = [x for x in self.behaviors if x["follow"] != fid]
+        self.save()
+        return b
+
+    def put_step(self, fid: str, k: int, raw: dict, clips: dict, annotator: str) -> dict:
+        """Make or replace step k of a follow, whole. Pixels are of the frame it was marked on."""
+        self.follow(fid)
+        k = int(k)
+        if not 0 <= k <= 100_000:
+            _bad("That step isn't in the follow.")
+        m = self._moment(raw, clips)
+        c = clips[m["clip"]]
+        state = raw.get("state")
+        if state not in STATES:
+            _bad("A step's state is above, below or out (of view).")
+        heading = raw.get("heading")
+        st = {"follow": fid, "k": k, **m, "state": state,
+              "points": self._named(raw.get("points"), c, {p["id"] for p in PARTS if p["id"] != "other"}),
+              "others": self._named(raw.get("others"), c),
+              "heading": self._pts(heading, 2, 2, c) if heading else None,
+              "note": str(raw.get("note", ""))[:2000], "source": _source(raw.get("source")),
+              "annotator": str(raw.get("annotator") or annotator)[:60], "edited": time.time()}
+        old = next((x for x in self.steps if x["follow"] == fid and x["k"] == k), None)
+        if old:
+            st["created"] = old.get("created", st["edited"])
+            old.clear()
+            old.update(st)
+        else:
+            st["created"] = st["edited"]
+            self.steps.append(st)
+        self.save()
+        return old or st
+
+    def remove_step(self, fid: str, k: int):
+        self.data["steps"] = [x for x in self.steps if not (x["follow"] == fid and x["k"] == int(k))]
+        self.save()
+
+    # -------------------------------------------------------- behaviours
+    def behavior(self, bid):
+        x = next((b for b in self.behaviors if b["id"] == bid), None)
+        if x is None:
+            _bad("That behaviour isn't there any more.")
+        return x
+
+    def add_behavior(self, raw: dict, template: dict, clips: dict, annotator: str) -> dict:
+        self.follow(raw.get("follow"))
+        d = behavior_def(template, raw.get("type"))
+        if not d:
+            _bad("That behaviour isn't in the definitions.")
+        x = {"id": raw.get("id") or _id("b"), "follow": raw["follow"], "type": d["id"], **self._moment(raw, clips),
+             "name": _label(raw.get("name"), "A name for this behaviour") if d["id"] == "other" else "",
+             "note": str(raw.get("note", ""))[:2000], "source": _source(raw.get("source")),
+             "annotator": str(raw.get("annotator") or annotator)[:60], "created": raw.get("created") or time.time()}
+        if any(b["id"] == x["id"] for b in self.behaviors):
+            _bad("A behaviour with that id is already there.")
+        self.behaviors.append(x)
+        self.save()
+        return x
+
+    def update_behavior(self, bid: str, changes: dict, template: dict, clips: dict) -> dict:
+        x = self.behavior(bid)
+        new = dict(x)
+        for k, v in changes.items():
+            if k in ("clip", "frame", "media_s"):
+                new.update(self._moment({**{y: new[y] for y in ("clip", "frame", "media_s")}, k: v}, clips))
+            elif k == "note":
+                new["note"] = str(v)[:2000]
+            elif k == "name" and x["type"] == "other":
+                new["name"] = _label(v, "A name for this behaviour")
+            elif k == "type":
+                d = behavior_def(template, v)
+                if not d:
+                    _bad("That behaviour isn't in the definitions.")
+                new["type"] = d["id"]
+            else:
+                _bad(f"{k} can't be changed.")
+        new["edited"] = time.time()
+        x.clear()
+        x.update(new)
+        self.save()
+        return x
+
+    def remove_behavior(self, bid: str) -> dict:
+        x = self.behavior(bid)
+        self.data["behaviors"] = [b for b in self.behaviors if b["id"] != bid]
+        self.save()
+        return x
+
+    # -------------------------------------------------------- measurements
+    def measurement(self, mid):
+        x = next((m for m in self.measurements if m["id"] == mid), None)
+        if x is None:
+            _bad("That measurement isn't there any more.")
+        return x
+
+    def _measure_fields(self, x: dict, raw: dict, template: dict, c: dict, partial: bool) -> None:
+        typ = x["type"]
+        if "pts" in raw or not partial:
+            lo, hi = {"body_condition": (2, 200), "head_length": (2, 2), "other": (2, 200)}.get(typ, (2, 2))
+            x["pts"] = self._pts(raw.get("pts"), lo, hi, c)
+        if typ == "body_condition":
+            if "landmarks" in raw or not partial:
+                x["landmarks"] = self._named(raw.get("landmarks"), c, {lm["id"] for lm in LANDMARKS})
+            if "skipped" in raw or not partial:
+                x["skipped"] = sorted({str(s) for s in (raw.get("skipped") or []) if s in {lm["id"] for lm in LANDMARKS}})
+            if "curve" in raw or not partial:
+                x["curve"] = bool(raw.get("curve", template["measure"]["curve"]))
+            if "widths" in raw or not partial:
+                x["widths"] = _widths(raw.get("widths"))
+            if "grades" in raw or not partial:
+                g = raw.get("grades") or {}
+                if not isinstance(g, dict):
+                    _bad("Grades are 1, 2 or 3 for each attribute.")
+                ok = {d["id"] for d in GRADES}
+                x["grades"] = {}
+                for k, v in g.items():
+                    if k not in ok:
+                        _bad(f"“{k}” isn't a graded attribute.")
+                    if v in (None, ""):
+                        continue
+                    if v not in (1, 2, 3, "1", "2", "3"):
+                        _bad("A grade is 1 (good), 2 (medium) or 3 (poor).")
+                    x["grades"][k] = int(v)
+        if x["kind"] == "animal" and ("orientation" in raw or not partial):
+            o = raw.get("orientation") or "dorsal"
+            if o not in {d["id"] for d in ORIENTATIONS}:
+                _bad("The orientation is back, right side, left side or belly up.")
+            x["orientation"] = o
+
+    def add_measurement(self, raw: dict, template: dict, clips: dict, annotator: str) -> dict:
+        kind = raw.get("kind")
+        if kind == "animal":
+            if raw.get("type") not in {d["id"] for d in ANIMAL_MEASURES}:
+                _bad("That isn't a kind of animal measurement.")
+            self.animal(raw.get("animal"))
+        elif kind == "calibration":
+            if not calibration_def(template, raw.get("type")):
+                _bad("That calibration object isn't in the definitions.")
+        else:
+            _bad("A measurement is of an animal or of a calibration object.")
+        x = {"id": raw.get("id") or _id("m"), "kind": kind, "type": raw["type"], "animal": raw.get("animal") if kind == "animal" else None,
+             **self._moment(raw, clips), "name": "", "note": str(raw.get("note", ""))[:2000], "source": _source(raw.get("source")),
+             "annotator": str(raw.get("annotator") or annotator)[:60], "created": raw.get("created") or time.time()}
+        if kind == "animal" and raw["type"] == "other":
+            x["name"] = _label(raw.get("name"), "A name for this measurement")
+        if any(m["id"] == x["id"] for m in self.measurements):
+            _bad("A measurement with that id is already there.")
+        self._measure_fields(x, raw, template, clips[x["clip"]], partial=False)
+        self.measurements.append(x)
+        self.save()
+        return x
+
+    def update_measurement(self, mid: str, changes: dict, template: dict, clips: dict) -> dict:
+        x = self.measurement(mid)
+        new = json.loads(json.dumps(x))
+        c = clips[x["clip"]]
+        rest = {}
+        for k, v in changes.items():
+            if k in ("pts", "landmarks", "skipped", "curve", "widths", "grades", "orientation"):
+                rest[k] = v
+            elif k == "note":
+                new["note"] = str(v)[:2000]
+            elif k == "name" and x["type"] == "other" and x["kind"] == "animal":
+                new["name"] = _label(v, "A name for this measurement")
+            elif k == "animal" and x["kind"] == "animal":
+                self.animal(v)
+                new["animal"] = v
+            elif k == "source":
+                new["source"] = _source(v)
+            else:
+                _bad(f"{k} can't be changed.")
+        if rest:
+            self._measure_fields(new, rest, template, c, partial=True)
+        new["edited"] = time.time()
+        x.clear()
+        x.update(new)
+        self.save()
+        return x
+
+    def remove_measurement(self, mid: str) -> dict:
+        x = self.measurement(mid)
+        self.data["measurements"] = [m for m in self.measurements if m["id"] != mid]
+        self.save()
+        return x
+
+
+def _widths(w) -> dict | None:
+    """Widths across the midline: at each station (a share of its length), how far each edge is, in pixels, and whether
+    it was skipped (can't be seen) or found in the picture (auto)."""
+    if w in (None, ""):
+        return None
+    if not isinstance(w, dict) or not isinstance(w.get("stations"), list) or len(w["stations"]) > 99:
+        _bad("Widths are a list of up to 99 stations.")
+    out = []
+    for st in w["stations"]:
+        try:
+            f = float(st["f"])
+        except (KeyError, TypeError, ValueError):
+            _bad("Each width needs its place along the length.")
+        if not 0 < f < 1:
+            _bad("A width's place along the length is between 0 and 1.")
+
+        def side(k):
+            v = st.get(k)
+            if v in (None, ""):
+                return None
+            v = float(v)
+            if not 0 <= v <= 20000:
+                _bad("A width's edge is too far away.")
+            return round(v, 2)
+        out.append({"f": round(f, 5), "l": side("l"), "r": side("r"), "skipped": bool(st.get("skipped")), "auto": bool(st.get("auto"))})
+    return {"step_pct": float(w.get("step_pct") or 5), "stations": sorted(out, key=lambda x: x["f"])}
+
+
+def stations(step_pct: float) -> list[float]:
+    """The shares of a length where its widths go: every step_pct percent, leaving out both ends."""
+    n = round(100 / step_pct)
+    return [round(k / n, 5) for k in range(1, n)]

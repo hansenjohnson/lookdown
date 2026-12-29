@@ -1,0 +1,226 @@
+# Changelog
+
+The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
+
+## 0.12.0 — 2026-12-28
+
+- **Projects are kept in Lookdown's own folder**, as in Spyhop: a new project needs only a name and the data folder. Everything made while working is in the project's folder: `project.json`, annotations, exports, and a `cache/` folder (what was read from the data folder, and the picture's movement for matching logs, which used to be kept per computer). Playback copies stay on each computer.
+- **Where the data folder is is kept on each computer**, not in the project, so it can be another drive letter or name on each.
+- **A Project tab**, first in the Tools pane: this project's name, data folder and flights (click one to open it), **Find flights…**, **Show project folder**, the other projects, **New project** and **Open from another folder…**. The last project opens at start. The opening screen is only shown when no project is open, and shows the same list. *Add flights* and *Close project* left the bar.
+- **Find flights** is rebuilt for many flights: a table grouped by day with a tick box each, **Tick all**, **Tick none**, a day's tick box, Shift-click for a range, a filter, **Ignore ticked** for folders not to offer again (remembered by the project; **Show ignored** brings them back), **Choose…** to look in one folder, and progress while it reads. Name, platform, logs and local time can be changed for each flight there. Only logs within a day of a flight are offered for it.
+- **Flight names have to be different**, in a project and among new flights; suggested names never repeat one.
+- **Big projects stay quick.** A flight is worked out (clocks, heights) when it is first opened, not every flight when the project opens, and it is kept until its own record changes. With 25–30 flights, a change went from about 1.5 s to under 0.1 s, adding 30 flights from 2.4 s to 0.1 s, and a project opens in about 0.2 s whatever its size.
+- Projects from 0.11 open with **Open from another folder…**; their data folder is moved to this computer's settings.
+
+## 0.11.4 — 2026-12-28
+
+- **Follows can be reopened.** An ended follow has **Reopen follow** (takes the end away, so Enter goes on past it) and **Move end here**. An end can't be moved back past steps already marked. Both can be undone.
+- **Choose a flight's log and lidar log** in Setup › Sync. Every log in the data folder is offered, those overlapping the flight's clips first. Changing the log clears the match to the picture's movement and the nudge, which were worked out against the old one.
+- **Better matching of clips to logs and time zones.** Half-hour zones (UTC−3:30, −2:30) could slide clips into another flight's log. Each log and zone is now judged, in order, by whether the drone's GPS in the SRT agrees with the log, whether the zone is likely (the log's own, the zone of the day's other flights, or a whole hour), and how much of the clips the log covers. A doubtful match is marked **Check** with the reason, when adding flights and in Setup › Sync.
+- **Finding flights is faster.** What each file holds is remembered in the project (`cache/files.json`) by its name, size and date, so a later search reads only new or changed files, several at a time, and says how far it has got.
+
+## 0.11.3 — 2026-12-28
+
+- **Follow:** "2 Body parts seen" is now **2 Position**, with **4 Approximate**: roughly where the animal is when it's far off or no part can be made out. It gives the step a position (flagged *approximate position*), used last, after blowholes, rostrum tip and fluke notch, and never for speed or the off-track check. Other named points move to key **5**. The steps CSV has approximate_x and approximate_y.
+- **Follow points by state** on both maps and the timeline's Track row: orange above water, dark blue below (the same colors as the state buttons and the Follow row, which change to match). An approximate position is a hollow dot on the 2D map.
+- **Maps:** the flight path is a thin line, without clips picked out. Start and end keep their dots, without the words.
+- **Blows in 3D** are plumes: a cone with its point on the sea and its wide end up, darker and outlined so they show against the water.
+- **Playback runs on into the next clip** at the end of one, instead of stopping.
+
+## 0.11.2 — 2026-12-28
+
+- **3D map controls** on the view: turn, tilt, pan and zoom buttons, **⌂** for the whole flight and **⊙** to look straight down (the mouse still works as before).
+- **North up or Heading up** (or Free) on the 3D map. Heading up turns the view with the drone's heading; with **Follow drone** it watches from behind the drone, looking where the camera looks. Tilting and zooming still work; turning goes back to Free.
+- **Layers** on the 3D map: flight path, altitude lines, start and end, camera view, annotations, grid and coastline, each on or off, remembered on each computer.
+- **Bigger marks** in 3D, and they keep their size on screen at any zoom.
+- **Start and end** of the flight log are marked on both maps.
+- **The camera's view shows while the video plays**, on both maps, worked out in the browser from the flight log up to ten times a second (it matches the paused view to within centimeters). The flight series now carries the camera's roll for this.
+
+## 0.11.1 — 2026-12-28
+
+- **3D map:** fixes for a blank 3D view. The view is now drawn on an opaque canvas whose picture is kept, which some Macs need. It says **Loading the 3D view…** while it starts, and if it can't draw, it says why on the view (with the graphics hardware it found) instead of staying blank. If the graphics card drops the view, it is drawn again when it comes back. A flight log with no positions says so.
+
+## 0.11.0 — 2026-12-28
+
+- **The map in 3D:** the **3D** button in the map pane shows the flight in three dimensions, for checking geometry: the drone's path at its height (this clip's part thicker), lines straight down to the sea, the drone now, rays from it through the corners of the frame, and the part of the frame that reaches the water (stopping at the horizon). Follow steps, headings, behaviours and measurements lie on a flat sea with a grid and the offline coastline. Drag to turn, right-drag to move, scroll to zoom; a compass shows north. **Whole flight** goes back to the overview; **Follow drone** keeps close behind the drone. Hover the track to see the time and height there, click it to go there, and click a mark to open it. Heights are true to scale. Distances are best judged on the 2D map, which the button goes back to. It works offline (three.js is included) and is remembered on each computer.
+
+## 0.10.1 — 2026-12-28
+
+- **Folders remembered:** a new project offers the data folder and project folder used last on this computer.
+- **Follow:** **]** and **[** (or Page Down and Page Up; with Shift, 10 at a time) page through the steps without changing them; **Home** and **End** go to the first step and the last marked. Enter still saves and goes on. ▶ and ◀ do the same in the panel.
+- **Measure:** a list of the animal's measurements (and calibration objects), in time order, to go to and select each; those on the frame on screen are marked.
+- **Orientation** (back, right side, left side, belly up), chosen before measuring and kept with each measurement (in the export too).
+- **1 Midline** no longer starts redrawing: it shows the midline, with **Smooth curve through the points** and a **Redraw midline** button.
+- **Widths** show and can be dragged only on **3 Widths**, so they stay out of the way of the landmarks.
+- **Landmark keys** on **2 Landmarks:** 1 blowholes, 2 left eye, 3 right eye, 4 peduncle, 5 right fluke tip, 6 left fluke tip.
+- **Skipping widths:** a small × beside each width on the picture skips it (the × of a skipped width brings it back), and the widths table no longer jumps back when one is skipped.
+- Each side's width on the picture is in the chosen units.
+- **Body volume** needs at least 3 widths measured from 20% to 70% of the length (both settable in Settings › Annotations).
+- **Grades count only where they bear:** averages leave out a measure only when a poor grade bears on it. By default length counts A B D E F, widths and body condition all seven, landmark distances A C D E (settable in Settings › Annotations). A poorly seen outline (G) no longer leaves out a good length or landmarks. Metrics says how many were used for each; the export has the worst grade for each and whether each counted.
+
+## 0.10.0 — 2026-12-28
+
+Annotating in two tabs, Follow and Measure, and a detailed export. Annotations made with 0.9 can't be carried over: each flight's old annotations file is kept beside the new one as `<flight>.before-0.10.json`.
+
+- **Annotate › Follow.** No set order: at each step, mark what can be seen, each with its own key and button. **A Z V** state (carried on from the step before); **1 2 3** rostrum tip, blowholes, fluke notch; **4** other points with a name of their own, offered again so they can be followed; **H** one heading line down the midline, drawn from the head end; behaviours at their own frame (**B** blow, **F** flukes out, **M** mouth open, **P** flipper slap, **X** head push, **O** other, named), each belonging to the nearest step; a note. Anything not marked counts as not seen. **Enter** saves and goes on; nothing goes on by itself. Confidence is gone.
+- **Every mark on its own:** click a mark to select it; drag to move it, Delete removes just it, or remove it in the panel.
+- **Annotating only within a follow or a measurement:** the loose point, line and event tools are gone. Tail beats, surfacing and dive events are gone too: surfacings and dives come from the states.
+- **Follow metrics:** time above, below and out of view; behaviours as counts and rates per minute of follow and per minute in view; surfacings and dives as runs of steps (incomplete where they touch the follow's ends or a step out of view). A step's position is its blowholes, else rostrum tip, else fluke notch, and speeds only join steps that marked the same part.
+- **Annotate › Measure,** of an animal or a calibration object. **Body condition** (W): the midline from rostrum tip to fluke notch (a smooth Bezier curve if wanted), then landmarks (blowholes, eye callosities, narrowest peduncle, fluke tips), then widths every 5% (adjustable), skippable, then the seven quality grades of Christiansen et al. (2018). **Head length** (K, rostrum tip to blowholes), **other** named measurements (E), and **calibration objects** (C): a rod (1.24 m), a vessel's beam, an object on deck, or others with known lengths.
+- **Body condition metrics** as CollatriX works them out: body volume (circular or elliptical frustums), surface area and body area index (parabola or trapezoids), with methods and ranges in Settings › Annotations. Averages per animal leave out measurements graded 3 (adjustable).
+- **On the picture:** points are open rings with a dot at the exact pixel; calibration objects are plain segments; each width shows its total and each side's distance from the midline.
+- **Export** (Metrics): a folder of follows, steps, every step point, behaviours and state runs, and measurements with every point in pixels and on the water, widths, landmarks, body condition and grades, per-animal averages and calibration errors; for each measurement the frame at full resolution with camera height, focal length, pixel size and pointing in EXIF and XMP (drone-dji names), a JSON file beside it, and an annotated copy.
+- The timeline's whale lane rows are Follow, Track, Behaviors and Measurements; calibration objects have a lane of their own.
+
+## 0.9.0 — 2026-12-27
+
+Control over what the video shows, a better picture, and more quality flags.
+
+- **Layers ▾** above the video, like the map's layer menu: points and lines, widths, events, follow steps, track and labels, each on or off for a paused frame and for playback. **L** shows or hides everything. Follow steps now show during playback like other annotations (for about half a second after they were marked), and the track's reach (was "Track on video" in Settings) is set here. Anything picked on the map, in a table or on the timeline is shown even when its layer is hidden, until Esc or another pick.
+- **Picture ▾**: brightness, contrast, saturation, hue, gamma, sharpen and invert, remembered on each computer. Only the display changes.
+- **Heading of a Body length** now points to the rostrum, its first point, on the video, the map and in exports. Lines drawn from the head (those starting at the follow's head point) are treated this way; Measure and Head heading still point to their second end.
+- **Map ruler:** Measure on the map, for distances and bearings.
+- **Whale lanes:** rows are now Follow, Track, Events (blows and every other event) and Measurements.
+- **New step flags:** *camera tilting* (pitch changing faster than 10°/s) and *camera turning* now look at the 1.5 s before each step as well as the moment itself, since a sudden gimbal move just before can still throw the position off; *off track by X m* marks a position well off the midpoint of the steps either side: more than 5 times the follow’s typical step-to-step scatter, and at least 1 m (only the worst of three neighbouring steps, since one bad position moves its neighbours’ midpoints too). The steps CSV has camera_turn_dps, camera_tilt_dps and off_track_m.
+- The drawing of a line shows its length as you go.
+
+## 0.8.0 — 2026-12-26
+
+Measuring bodies, and some renames.
+
+- **Multi-point lines** for a curved body. **Body length** (W, was Body axis) now runs from the rostrum tip through as many points down the midline as you click to the fluke notch; **Enter**, or a click on the last point, finishes it. Its length follows the curve, and the straight-line length is kept too. **Measure** can bend as well. Any line can be made multi-point in Settings › Annotations.
+- **Widths along a length:** a Body length gets widths every 10% of its length (10% to 90%), each a line across the body with a handle at each edge. The edges are found in the picture: the biggest change in brightness out to about 3 m (10 ft) on each side. Found handles are yellow, so they can be checked. Drag a handle to the edge; select a width and press **X** (or Skip) when its edge can't be seen. **Find edges** finds them again for widths not placed by hand. The number of divisions (10 means every 10%) is set per line in Settings › Annotations, and finding edges can be turned off in the Annotate tab.
+- **Measurements table:** each width is a row under its length (Body length, width at 30%: 1.42 m, 11.2% of length). The measurements CSV has a row for each width too, and so does All.
+- **Metrics** has a Measurements section: each kind of length averaged per animal (mean, spread, CV), the error against a known length such as the calibration rod, and the mean width at each station, in meters and as a share of length.
+- **Calibration object length** is in Settings › General (1.24 m unless changed).
+- **Step** replaces Interval everywhere; **All** replaces Log. CSVs: steps.csv and all.csv.
+- **Follows table:** speed is gone (it's in Metrics), and the analyst is shown.
+- Projects from 0.7 are changed over when opened: Body axis becomes a multi-point Body length (rostrum to fluke notch) with widths every 10%, and Measure becomes multi-point.
+
+## 0.7.0 — 2026-12-25
+
+Follows, and the Data tab in four tables.
+
+- **Bouts are now follows**, and their steps are **intervals**. A follow is while the drone has an animal in view. Each follow has a short name: the animal and its number (A1, A2, B1…). Projects from 0.6 are changed over when opened.
+- **What's marked at each interval:** the **blowholes** (the position), then the **rostrum tip** (the heading, from blowholes to rostrum). **X** skips the point asked for when it can't be seen. **H** draws a heading line down the midline (back end, then front end), as an extra: when both are there, the more precise of the two gives the heading, and the interval says which. It goes on to the next interval after the rostrum when the blowholes were marked, and after a midline line.
+- **Length check:** each interval's blowholes-to-rostrum distance is compared with the median for the same animal and state (above or below water). More than 15% off is flagged; the tolerance is in Settings › Annotations. Metrics gives the median and spread (CV) above and below water.
+- **Data tab:** **Follows** (every interval, with its follow), **Events** (starts and ends, retimed with ⇤), **Measurements** (points and lines drawn outside follows), and **Log** (everything in one list, in time order, read only). Each has its own CSV, plus a follows summary CSV. A click on the timeline or the map opens the right table with the row selected.
+- **Whale lanes:** each animal's lane on the timeline has rows: its follows (with the above/below strip), its **track** (an arrow along the heading at each interval, a dot for a position with no heading, an × where both points were skipped), and one row per kind of event. Click any of them to go there. Zoomed out, the track shows as many arrows as fit. **Show ▾** can hide an animal's event rows.
+- Settings › Annotations has the follow settings: position point, head point, heading line, surface reference, and the length check.
+
+## 0.6.1 — 2026-12-24
+
+Fixes from the first real bout.
+
+- **Units** (Settings › General): speed in m/s, km/h, mph or knots; altitude in m or ft; distance in m, cm, ft or yd; positions in decimal degrees, degrees and decimal minutes, or degrees, minutes and seconds; time of day in UTC or local. Times always say which zone they are in, and exports stay in UTC and SI units.
+- **One Data table:** annotations, event starts and ends, and bout steps together, in time order. **Show** picks everything, bout steps, all events, points and lines, or one kind.
+- **Headings from bouts** show on the timeline (a *Whale heading* feed, one color per animal, and a *Swim speed* feed, off at first), on the map (an arrow along the heading at each step, on a track per animal), and as the animal's current heading arrow.
+- **Blow is a moment** (the start of the blow), not a span. Projects from 0.6.0 are changed over when opened; blow duration is gone from Metrics.
+- Fixed: choosing Above water, Below water or Out of view (and confidence, and skip) didn't show as chosen until later.
+- Fixed: pressing the frame-step keys or buttons quickly could jump to the start of the clip. Quick presses now add up, so they move as far as you pressed.
+- **Swim speed** uses the furthest positions within 2.5 s either side of each step, so steps next to a skipped position still get a speed. On the test bout, 15 steps had a speed before and many more now.
+- Events within half a step of a bout's start or end count as in the bout (a blow on the frame just before the first step was left out). An open bout runs a step past its last step.
+
+## 0.6.0 — 2026-12-24
+
+Bouts and metrics.
+
+- **Bouts** (Annotate tab): while one animal is in view, **Start bout here** and the program steps through it on a regular UTC grid (every 1 s by default; 0.5, 2 or 5 s possible). At each step:
+  - **state**: A above water, Z below water, V out of view (judged by the blowholes; it carries over from the step before)
+  - **position**: one click on the center of the blowholes, or X to skip it for that step (the step keeps a placeholder saying so)
+  - **heading**: the longest straight line down the midline, back end then front end
+  - **confidence** (G good, Y fair, R poor) and a **note** (N)
+  - Enter goes on, Backspace goes back, Delete clears the step. After the heading line it goes on by itself. Frame steps are fine: a step is saved at the frame on screen. **End bout here** marks where the animal leaves view.
+  - The step before is drawn faintly, carried into this frame through the logs, and other animals' steps are shown faintly with their labels.
+- **Events for availability and behaviour:** Surfacing (a span you mark from the first roll to the last), Flukes out and Other part out (spans), Tail beat (marked when the flukes are closest to the surface), with Blow as before. New projects get these; older ones can add them in Settings › Annotations (**Add them**).
+- **Data** (was Annotations): annotations and events as before, or **Bout steps**, one row per step with its state, position uncertainty, heading, speed, confidence, flags and note. Click a step to open it.
+- **Metrics** tab: per bout, swim speed (all, above and below water), net speed, turning rate, blows and blows per minute of bout, blow duration, time above water and rolls, surfacings (rolls, time above water and blows each, and whether the bout cut into it), flukes out, other parts out, and tail beat frequency. Exports: bouts, steps, surfacings and events CSV.
+- **Quality flags** on every step: oblique view, near the edge of the frame, drone moving or turning, short heading line, fair or poor confidence, position skipped. Every position has an estimated uncertainty (GPS, height, heading, tilt, click, timing), and every heading one too.
+- **Where each annotation came from:** annotations and steps carry a source (manual for now) and a confidence. A plug-in point for suggestions (dead reckoning, detectors) is in place, with none installed; suggestions would be shown hollow and accepted with Enter, and recorded as accepted or corrected.
+- **Timeline:** drag across a stretch to zoom to it; the playhead goes to its start. Double-click shows the whole flight. Dragging along the time axis at the top scrubs. Each animal's lane shows its bouts (dashed) and its state at each step (a strip along the bottom).
+- **Map:** bout positions are drawn as a track for each animal.
+- Bout settings (which body part is the position, which line is the heading, and what says above or below water) are in Settings › Annotations.
+
+## 0.5.0 — 2026-12-23
+
+A reorganized Tools pane, editable event times, and a heading fix for the Inspire 2. (Movement measures move to 0.6.)
+
+- **Heading fix (Inspire 2):** AirData's gimbal heading for the Inspire 2 is already true, not magnetic. The program was taking 17° off it, which is why the drone on the map pointed about 20° left of its track. On 64 straight legs of the July 4 flight the log's heading ran 1.4° from the GPS track. Every 1P heading, Guide line and annotated bearing moves by about +17°.
+- **Heading check** (Setup › Camera): on the flight's straight, steady legs, the log's heading is compared with the GPS track, and it says whether the heading looks true or magnetic, and whether that matches how it is treated. The Mavic 3's comes out magnetic, as it is treated.
+- **Tools pane tabs:** Setup (Flight, Sync, Camera), Annotate, Annotations, Settings (General, Shortcuts, Annotations), About.
+- **Annotations** is now a tab of the Tools pane, and the Timeline pane holds only the timeline. Clicking an annotation on the map or the timeline opens the table with its row selected.
+- **Event starts and ends** are rows of their own in the table. **⇤** on a row moves that start or end (or a moment event) to the frame on screen, and the duration follows. An end before its start is refused.
+- **Height:** launch height and the method are back in Setup › Flight. The Altitude tab and its plot are gone; the timeline's Height feed shows it.
+- **Fit panes automatically** (Settings › General): after a change to the window, the panes or the clip, the panes are fitted to the video. After you drag the timeline's height, it keeps that height and changes the width instead.
+- **Settings › Shortcuts** lists every key; **Settings › Annotations** holds the definitions (names, keys, colors), which were at the bottom of the Annotate tab.
+- **About:** *Environment* (with the computer first) and *File Paths*, where each path opens in Finder or Explorer.
+
+## 0.4.0 — 2026-12-23
+
+Timing the log by the picture, an Altitude tab, and faster moving around.
+
+- **Match the log to the picture's movement** (Sync tab). When the camera turns, the picture slides; this lines those slides up with the turns in the flight log, to about 0.1 s. It reads each clip once (a minute or two each, kept on this computer) and needs some turning in flight. It ranks above the lidar match, and below the SRT match, which it checks. On the 1B test flight it agreed with the SRT match to 0.02 s. On the 1P (Inspire) flight it moves the log about 1.1 s from where the lidar put it, which is why the Guides were off during turns.
+- **Sync notes:** the Sync tab says when the picture's movement agrees or disagrees with the sync in use, and when the lidar box's timestamps look early or late.
+- **Altitude** tab: launch height (in feet or meters), the method (automatic, barometer corrected by lidar, or barometer plus launch height), and a plot of the whole flight's height by each method. Click the plot to go there. It replaces the height section of the Flight tab.
+- **Timeline zoom:** scroll on the timeline to zoom (Shift+scroll moves along it), or use − + and **Whole flight** in its header. Zoomed in, it pages along to keep the current moment in sight.
+- **Timeline annotations:** hover over one to see what it is, its value, time and who made it; click it to go to its exact frame, selected, so it shows on the picture.
+- **Annotations show while playing**, each for 0.6 s after its frame, fading.
+- **Moving through clips:** ← → (and frame steps) past the end of a clip go on into the next clip of the flight, and back.
+- **Bigger jumps:** ⌘ (Ctrl on Windows) + ← → moves 10 s, and ⌘/Ctrl + Shift + ← → 30 s, landing on whole UTC seconds. The « » buttons now jump 10 s.
+- **Annotator required:** annotating needs a name in Settings. Choosing a tool without one goes to Settings and says so; the server refuses too.
+- **Follow drone** in the map's header keeps the drone in the middle of the map. Dragging the map turns it off.
+- **Settings** and **About** tabs are written out.
+- Fixed: **Show ▾** on the timeline opened its menu out of sight.
+
+## 0.3.0 — 2026-12-23
+
+A tidier layout. (Movement measures move to 0.4.)
+
+- **Panes** each have a header with buttons to minimize (–), maximize (□) and open in their own window (⧉), for a second screen. Minimized panes wait as chips in the top bar. A pane in its own window follows the main one: the same flight, clip, frame and annotations, either way round. **↩ Back to main window** returns it.
+- **⤢ Fit panes** resizes the panes so the video fills its pane, with no black margins.
+- **Details** under the video can be hidden.
+- The layout, the timeline's choices and where each separate window was are **remembered on each computer**, in its settings file.
+- **Timeline:** **Show ▾** chooses which feeds to show (clips, each animal, height, camera pitch, heading, drone speed). The ones shown share the height.
+- **One look for annotations everywhere:** ● point, ▲ line (an arrow toward its second end), ◆ moment, ■ span (a bar on the timeline), in each definition's color, on the video, timeline, map, tool buttons and table.
+- **Map:** heading and body-axis lines are drawn with an arrow along their bearing, and each animal's latest heading near the current moment is a large arrow with its bearing.
+- **Settings** tab (⚙): annotator, step size for ← →, how far the track on the video reaches, map background, timeline feeds, layout, and the playback copies (with their size, and a button to delete them).
+- **About** tab (ⓘ): version, license, the keys, what the program is built with, and where it keeps things.
+- The zoom buttons sit on the picture, and the UTC time is shown beside the playback controls.
+
+## 0.2.0 — 2026-12-22
+
+Annotating.
+
+- **Points** for body parts, **lines** from one part to another (head heading: blowholes to rostrum tip; body axis: fluke notch to rostrum tip), and **events**, either a moment (fluke stroke, dive) or a span with a start and an end (blow, at surface, mouth open). An event can also be placed where it happened.
+- **Animals:** each flight has its own labels (A, B, …) with an optional catalog ID. Annotations belong to the animal chosen.
+- Each annotation shows its **position, true bearing and length on the ground**, worked out from the logs. Correcting a clock, height or heading corrects every annotation.
+- **Tracks:** the same animal's positions from 15 s either side are drawn on the frame, carried into it through the logs, and on the map as a line per animal and body part.
+- **Calibration:** a line with a known length shows how far off each measurement is. The Camera tab sums them up. The calibration rod is set to 1.24 m.
+- **Definitions:** names, keys and colors of body parts, lines and events can be changed for the project. One still in use can't be removed.
+- **Annotations table** below the picture (click a row to go there) and **Annotations CSV** export, one row per annotation with UTC, local time, pixels, positions, bearing, length and duration.
+- **Editing:** drag a point to move it, Delete removes the selected one, Esc cancels, and Ctrl+Z (⌘Z on a Mac) undoes. Clicking within 10 px of an existing point snaps to it.
+- The annotator's name is kept on each computer and saved with every annotation.
+- **Add flights** finds a clip's log from its SRT when the video has no creation time.
+
+## 0.1.1 — 2026-12-21
+
+Fixes found with the full test flights.
+
+- **Inspire 2 scale:** its video uses 72.7% of the X5S sensor's width, not all of it. Lengths were 35% too long; the 1.24 m calibration rod now measures 1.22–1.23 m.
+- **Add flights** matches a video to its log when the camera's clock is set to local time in any time zone. The Inspire 2 writes local time and labels it UTC.
+- A camera clock tens of seconds off is no longer flagged as a misreading. The Inspire 2's was 10 s slow.
+
+## 0.1.0 — 2026-12-21
+
+First version: importing, time sync, viewer and map.
+
+- **Projects** in a folder of their own; imagery and logs are only read. Works when an external drive's name or letter changes.
+- **Add flights:** finds videos and logs in a folder and matches them by time.
+- **Platforms:** DJI Mavic 3, and DJI Inspire 2 with X5S and Olympus 25 mm. Each is a small file, and so is each log importer.
+- **Logs:** AirData CSV (any units), DJI SRT, LidarBox.
+- **Time sync:** mark a filmed GPS clock in local time or UTC; the camera's clock carries it to the flight's other clips; the flight log is matched to the SRT or the lidar box's GPS automatically. Every clock shows its uncertainty and source.
+- **Height:** barometer plus launch height, or barometer corrected by lidar.
+- **Heading** corrected from magnetic to true.
+- **Viewer:** the original's frames at full resolution, zoom, stepping by frame or whole UTC second, playback from a small copy, and guides that draw the horizon and the sun's bearing to check the geometry.
+- **Map and timeline** of the flight, with the camera's footprint and the position under the pointer.
+- **Export:** a frame table with one row per UTC second.

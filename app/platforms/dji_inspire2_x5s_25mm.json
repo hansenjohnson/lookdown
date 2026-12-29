@@ -1,0 +1,27 @@
+{
+  "name": "DJI Inspire 2, X5S, Olympus 25 mm",
+  "match": {
+    "encoder": [
+      "DJI Inspire",
+      "Inspire2",
+      "Inspire 2",
+      "FC6520"
+    ],
+    "srt": false
+  },
+  "camera": {
+    "focal_mm": 25.0,
+    "sensor_width_mm": 17.3,
+    "used_width": 0.7273,
+    "dist": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "camera_note": "Video (UHD and 1080p) uses the central 3840 of the X5S sensor's 5280 columns, so 72.7% of its width. Checked against the 1.24 m calibration rod on 2026-07-04: 1.22-1.23 m measured at 42 m. Lens distortion not calibrated.",
+  "heading_ref": "true",
+  "heading_note": "AirData's gimbal heading for this drone is already true. Checked on 2026-07-04: on 64 straight, steady legs it ran a median 1.4° from the GPS track, where a magnetic heading would run 17° off."
+}

@@ -1,0 +1,95 @@
+"""Command line: python -m app"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+from . import __version__, branding
+
+
+def browsers() -> list[Path]:
+    if sys.platform.startswith("win"):
+        roots = [os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+        return [Path(r) / x for r in roots if r for x in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe")]
+    if sys.platform == "darwin":
+        return [Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")]
+    return [Path(p) for p in map(shutil.which, ("google-chrome", "chromium", "microsoft-edge")) if p]
+
+
+def show(url: str):
+    for b in browsers():
+        if b.exists():
+            try:
+                subprocess.Popen([str(b), f"--app={url}", "--window-size=1500,950"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except OSError:
+                pass
+    webbrowser.open(url)
+
+
+def running(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/alive", timeout=2) as r:
+            return json.load(r).get("slug") == branding.SLUG
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def main():
+    ap = argparse.ArgumentParser(prog=branding.SLUG, description=f"{branding.NAME} {__version__}: {branding.TAGLINE}")
+    ap.add_argument("project", nargs="?", help="a project folder to open")
+    ap.add_argument("--port", type=int, default=branding.PORT)
+    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--version", action="version", version=f"{branding.NAME} {__version__}")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("libav").setLevel(logging.ERROR)
+    url = f"http://127.0.0.1:{a.port}/"
+    if running(a.port):
+        print(f"{branding.NAME} is already running. Opening its window.")
+        if not a.no_browser:
+            show(url)
+        return
+    from aiohttp import web
+
+    from .project import Project, ProjectError
+    from .server import App
+    app = App()
+    if a.project:
+        try:
+            app.project = Project.load(Path(a.project).expanduser().resolve())
+        except ProjectError as e:
+            sys.exit(str(e))
+    else:                                        # the project open last time, if it's still there
+        from .config import settings
+        last = settings().get("last_project")
+        if last:
+            try:
+                app.project = Project.load(Path(last))
+            except ProjectError:
+                pass
+    print(f"{branding.NAME} {__version__} is running at {url}\nKeep this window open while you work. Close it, or press Ctrl+C, to quit.")
+    built = app.build()
+    if not a.no_browser:
+        async def opened(_):
+            import asyncio
+            asyncio.get_running_loop().call_later(0.5, show, url)
+        built.on_startup.append(opened)
+    try:
+        web.run_app(built, host="127.0.0.1", port=a.port, print=None, access_log=None)
+    except OSError as e:
+        sys.exit(f"Port {a.port} is in use by another program ({e.strerror}). Try: python -m app --port {a.port + 1}")
+
+
+if __name__ == "__main__":
+    main()

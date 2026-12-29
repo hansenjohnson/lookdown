@@ -1,0 +1,6 @@
+# What the program needs, with the range of versions it is meant to work with.
+aiohttp>=3.9,<4
+numpy>=1.26,<3
+av>=14,<20          # reads video; its wheels bring FFmpeg, so nothing else has to be installed
+pillow>=10,<14
+pygeomag>=1.1,<2    # World Magnetic Model, for magnetic declination
