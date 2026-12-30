@@ -338,5 +338,7 @@ def test_the_desktop_icon(tmp_path, monkeypatch):
     monkeypatch.setattr(shortcut, "MARKER", tmp_path / "marker.txt")
     monkeypatch.setattr(sys, "platform", "linux")
     assert not shortcut.installed()
-    shortcut.MARKER.write_text(str(shortcut.ROOT))
+    shortcut.MARKER.write_text(str(shortcut.ROOT))                    # made for this folder, but another icon: made again
+    assert not shortcut.installed()
+    shortcut.MARKER.write_text(shortcut._made_for())
     assert shortcut.installed() and shortcut.main(if_needed=True) == 0

@@ -29,7 +29,7 @@ ROOT = HERE.parent                               # the folder with the start fil
 IMG = HERE / "web" / "img"
 MAC_START = ROOT / "Start (Mac).command"
 WIN_START = ROOT / "Start (Windows).bat"
-MARKER = ROOT / ".venv" / "shortcut.txt"         # the folder the icon was made for
+MARKER = ROOT / ".venv" / "shortcut.txt"         # the folder the icon was made for, and which icon
 BUNDLE_ID = f"org.{branding.SLUG}.launcher"
 
 
@@ -149,10 +149,23 @@ Categories=Science;Education;
     return made
 
 
+def _made_for() -> str:
+    """This folder and the icon files' fingerprint: when either changes (the folder moves, a new icon comes with an
+    update), the start file makes the icon again."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in ("app.icns", "app.ico", "app.png"):
+        try:
+            h.update((IMG / f).read_bytes())
+        except OSError:
+            pass
+    return f"{ROOT}\n{h.hexdigest()[:16]}"
+
+
 def installed() -> bool:
-    """True if the icon has been made for this folder already."""
+    """True if the icon has been made for this folder, with these icon files, already."""
     try:
-        if MARKER.read_text(encoding="utf-8").strip() != str(ROOT):
+        if MARKER.read_text(encoding="utf-8").strip() != _made_for():
             return False
     except (OSError, ValueError):
         return False
@@ -165,7 +178,7 @@ def install() -> list[Path]:
     made = install_mac() if sys.platform == "darwin" else install_windows() if sys.platform.startswith("win") else install_linux()
     try:
         MARKER.parent.mkdir(exist_ok=True)
-        MARKER.write_text(str(ROOT), encoding="utf-8")
+        MARKER.write_text(_made_for(), encoding="utf-8")
     except OSError:
         pass
     return made

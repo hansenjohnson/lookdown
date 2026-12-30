@@ -2,6 +2,10 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.27.1 — 2026-12-30
+
+- **A new icon**: the lookdown fish redrawn, in the browser tab, the name card, Settings › About and the double-clickable icon. The start file makes the double-clickable icon again whenever the icon files change, so it updates by itself the next time Lookdown starts.
+
 ## 0.27.0 — 2026-12-30
 
 - **Export:** the clip's button is **Export video clip…**, at the right as Export current frame… is; it marks a clip from the frame on screen.
