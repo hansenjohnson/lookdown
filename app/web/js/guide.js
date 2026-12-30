@@ -3,7 +3,7 @@
 // bold, italics and links. Links to a heading (#slug) go to it; links to other files are shown as text.
 import { h } from './util.js';
 
-const cache = {}, open = { contents: true, changes: false };
+const cache = {}, open = { changes: false };
 /** The text of `which` ('guide' or 'changelog'), fetched once; `then` redraws when it arrives. */
 function text(which, then) {
   if (cache[which] === undefined) {
@@ -85,27 +85,54 @@ export function markdown(md, { prefix = '', go } = {}) {
   return out;
 }
 
-/** Settings › Guide: the user guide, with its contents. */
+/** Settings › Guide: the user guide, with its contents kept in view: beside the text in a wide pane; in a narrow one, a
+ *  bar across the top naming the section being read, which opens the list when clicked. The section being read is marked. */
 export function guideTab(A) {
   const md = text('guide', () => A.page === 'guide' && A.side());
   if (md === null) return h('p', { class: 'muted' }, 'Loading the guide…');
   if (md === false) return h('p', { class: 'muted' }, 'The guide (docs/USER_GUIDE.md) isn’t with this copy of the program.');
   const body = document.getElementById('side-body');
-  const go = id => { const el = document.getElementById('guide-' + id); if (el) body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - 6; };
+  const at = el => body.scrollTop + el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  const go = id => { const el = document.getElementById('guide-' + id); if (el) { body.scrollTop = at(el) - (narrow() ? nav.offsetHeight + 8 : 6); mark(el.id); } };
   const nodes = markdown(md, { prefix: 'guide-', go });
   const heads = nodes.filter(n => n.tagName === 'H2' || n.tagName === 'H3');
-  // contents: each section, with its parts under it
-  const toc = h('ol', { class: 'guide-toc' });
+  const items = [], links = [];
   let cur = null;
   for (const el of heads) {
-    const a = h('a', { href: '#' + el.id, onclick: e => { e.preventDefault(); go(el.id.slice(6)); } }, el.textContent);
-    if (el.tagName === 'H2') { cur = h('li', {}, a); toc.append(cur); }
-    else if (cur) { let sub = cur.querySelector('ol'); if (!sub) cur.append(sub = h('ol', {})); sub.append(h('li', {}, a)); }
+    const a = h('a', { href: '#' + el.id, 'data-sec': el.id, onclick: e => { e.preventDefault(); go(el.id.slice(6)); close(); } }, el.textContent);
+    links.push(a);
+    if (el.tagName === 'H2') { cur = { li: h('li', {}, a), sub: null, ids: [el.id], name: el.textContent }; items.push(cur); }
+    else if (cur) { if (!cur.sub) cur.li.append(cur.sub = h('ol', { class: 'guide-sub' })); cur.sub.append(h('li', {}, a)); cur.ids.push(el.id); }
   }
-  for (const el of heads.filter(x => x.tagName === 'H2')) el.append(h('button', { class: 'link guide-top', title: 'Back to the contents', onclick: () => { body.scrollTop = 0; } }, '↑ Contents'));
-  // the contents go after the guide's introduction, before its first section
-  const first = nodes.findIndex(n => n.tagName === 'H2');
-  return h('div', { class: 'guide' }, ...nodes.slice(0, first), h('details', { class: 'guide-contents', open: open.contents, ontoggle: e => { open.contents = e.target.open; } }, h('summary', {}, 'Contents'), toc), ...nodes.slice(first));
+  const current = h('span', { class: 'guide-current' });
+  const head = h('button', { type: 'button', class: 'guide-toc-head', 'aria-expanded': 'false',
+    onclick: () => { const o = nav.classList.toggle('open'); head.setAttribute('aria-expanded', String(o)); } }, h('b', {}, 'Contents'), current);
+  const close = () => { nav.classList.remove('open'); head.setAttribute('aria-expanded', 'false'); };
+  const nav = h('nav', { class: 'guide-toc', 'aria-label': 'Guide contents' }, head, h('ol', {}, items.map(i => i.li)),
+    h('button', { class: 'link guide-top', onclick: () => { body.scrollTop = 0; close(); } }, '↑ Top'));
+  const narrow = () => getComputedStyle(nav).flexBasis === '100%';
+  function mark(id) {
+    for (const a of links) a.classList.toggle('active', a.dataset.sec === id);
+    for (const i of items) i.li.classList.toggle('open', i.ids.includes(id));
+    const el = heads.find(x => x.id === id), sec = items.find(i => i.ids.includes(id));
+    current.textContent = sec ? (el && el.tagName !== 'H2' ? `${sec.name} › ${el.textContent}` : sec.name) : '';
+  }
+  // the section being read: the last heading at or above the top of the pane (below the bar, when it is one)
+  const update = () => {
+    if (!nav.isConnected) return;
+    const y = (narrow() ? nav.getBoundingClientRect().bottom : body.getBoundingClientRect().top) + 24;
+    let on = heads[0];
+    for (const el of heads) { if (el.getBoundingClientRect().top <= y) on = el; else break; }
+    if (on) mark(on.id);
+  };
+  body._toc = update;
+  if (!body._tocWired) {
+    body._tocWired = true; let raf = 0;
+    body.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; body._toc?.(); }); }, { passive: true });
+  }
+  nav.style.setProperty('--guide-pane-h', `${body.clientHeight}px`);
+  requestAnimationFrame(update);
+  return h('div', { class: 'guide-wrap' }, nav, h('div', { class: 'guide' }, ...nodes));
 }
 
 /** What's new: the changelog, for About. */

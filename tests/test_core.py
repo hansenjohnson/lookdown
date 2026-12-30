@@ -1,4 +1,6 @@
 """Importers, clocks, heights and geometry, on made-up data whose right answers are known."""
+import os
+import sys
 import json
 import math
 import re
@@ -22,6 +24,7 @@ def test_airdata_units_and_subsecond_start(tmp_path, feet):
     assert d["t"][0] == pytest.approx(T0 + 0.37, abs=0.1)        # though the file only writes whole seconds
     assert d["height"][500] == pytest.approx(float(fly(50)[2]), abs=0.01)
     assert d["meta"]["local_offset_h"] == -3
+    assert d["battery"][0] == 95 and d["battery"][-1] == 86          # the battery's charge, for the timeline
 
 
 def test_airdata_says_what_is_missing(tmp_path):
@@ -304,3 +307,36 @@ def test_the_guide_and_changelog_are_served_and_their_links_go_somewhere():
     # the guide names every tab the program has
     tabs = re.findall(r"\['([A-Z][\w ]+)', ", (root / "app" / "web" / "js" / "app.js").read_text(encoding="utf-8").split("const TABS")[1].split("};")[0])
     assert "Guide" in tabs and not [t for t in tabs if t not in guide]
+
+
+def test_the_desktop_icon(tmp_path, monkeypatch):
+    """The start files make a double-clickable icon once (Mac: an app in Applications and a link on the Desktop; Linux: a
+    menu entry and one on the Desktop), with the program's icon, opening the start file in a window."""
+    import plistlib
+    from app import branding, shortcut
+    root = Path(__file__).parent.parent
+    for f in ("app.icns", "app.ico", "app.png", "icon.svg"):
+        assert (root / "app" / "web" / "img" / f).stat().st_size > 1000, f
+    apps, desk = tmp_path / "Applications", tmp_path / "Desktop"
+    apps.mkdir(); desk.mkdir()
+    made = shortcut.install_mac(apps, desk)
+    app = apps / f"{branding.NAME}.app"
+    info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == branding.NAME and info["CFBundleIdentifier"] == shortcut.BUNDLE_ID
+    assert (app / "Contents" / "Resources" / f"{branding.NAME}.icns").read_bytes() == (root / "app" / "web" / "img" / "app.icns").read_bytes()
+    exe = (app / "Contents" / "MacOS" / branding.NAME)
+    assert os.access(exe, os.X_OK) and "Start (Mac).command" in exe.read_text() and "open -a Terminal" in exe.read_text()
+    assert made == [app, desk / branding.NAME] and (desk / branding.NAME).resolve() == app.resolve()
+    shortcut.install_mac(apps, desk)                     # again: replaced, not doubled
+    assert len(list(apps.iterdir())) == 1
+    entries = shortcut.install_linux(tmp_path / "menu", desk)
+    text = entries[0].read_text()
+    assert f"Name={branding.NAME}" in text and "app.png" in text and "Terminal=true" in text and entries[1].parent == desk
+    # the start files make it, once
+    for f in ("Start (Mac).command", "Start (Windows).bat"):
+        assert "--install-shortcut --if-needed" in (root / f).read_text(), f
+    monkeypatch.setattr(shortcut, "MARKER", tmp_path / "marker.txt")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not shortcut.installed()
+    shortcut.MARKER.write_text(str(shortcut.ROOT))
+    assert shortcut.installed() and shortcut.main(if_needed=True) == 0

@@ -1,5 +1,5 @@
 // Puts the page together and keeps its parts, and the program's other windows, in step.
-import { $, h, api, open as want, busy, toast, clock, day, num, zone, toSurface, dur, MOD, MAC, fmt, setUnits } from './util.js';
+import { $, h, api, open as want, busy, toast, clock, day, num, zone, toSurface, MOD, MAC, fmt, setUnits } from './util.js';
 import { Viewer } from './viewer.js';
 import { Timeline } from './timeline.js';
 import { MapView } from './mapview.js';
@@ -9,7 +9,7 @@ import { projectTab, savedTab } from './project.js';
 import { flightTab, syncTab, cameraTab, generalTab, shortcutsTab, aboutTab, exportTab } from './side.js';
 import { Annotate, LAYERS, DEFAULT_LAYERS } from './annotate.js';
 import { Layout, PANES, DEFAULT_UI, geom } from './layout.js';
-import { saveFrame, setCut, clipKey } from './clipexport.js';
+import { setCut, clipKey } from './clipexport.js';
 import { vesselFeeds } from './vesselview.js';
 import { guideTab } from './guide.js';
 
@@ -20,8 +20,7 @@ const TABS = {
   annotate: { name: 'Annotate', pages: { follow: ['Follow', A => A.ann.fol.tab()], measure: ['Body Condition', A => A.ann.meas.tab()], calibration: ['Calibration', A => A.ann.meas.calTab()] } },
   metrics: { name: 'Metrics', pages: { metrics: ['Metrics', A => A.ann.metricsTab()] } },
   export: { name: 'Export', pages: { export: ['Export', exportTab] } },
-  settings: { name: 'Settings', pages: { general: ['General', generalTab], shortcuts: ['Shortcuts', shortcutsTab], definitions: ['Annotations', A => A.ann.definitionsTab()], guide: ['Guide', guideTab] } },
-  about: { name: 'About', pages: { about: ['About', aboutTab] } },
+  settings: { name: 'Settings', pages: { general: ['General', generalTab], shortcuts: ['Shortcuts', shortcutsTab], definitions: ['Annotations', A => A.ann.definitionsTab()], guide: ['Guide', guideTab], about: ['About', aboutTab] } },
 };
 const PAGE_TAB = Object.fromEntries(Object.entries(TABS).flatMap(([t, x]) => Object.keys(x.pages).map(p => [p, t])));
 const NEED_FLIGHT = new Set(['flight', 'sync', 'camera', 'follow', 'measure', 'calibration', 'metrics', 'export']);
@@ -37,11 +36,25 @@ Object.defineProperty(A, 'state', { get: () => state, set: st => {
 Object.defineProperties(A, {
   flight: { get: () => A.state?.project?.flights.find(f => f.id === A.fid) || null },
   clip: { get: () => A.flight?.clips.find(c => c.id === A.cid) || null },
+  /** The video shown of the clip: the clip itself, or the thermal video filmed with it (when it has one and Thermal is chosen). */
+  vclip: { get: () => { const c = A.clip; return c?.thermal && A.ui.view === 'thermal' ? thermalOf(c) : c; } },
+  vid: { get: () => A.vclip?.id ?? null },
   tab: { get: () => A.ui.tab in TABS ? A.ui.tab : PAGE_TAB[A.ui.tab] || 'project' },
   /** The page shown: a tab's own page, or the one chosen within Setup or Settings. */
   page: { get: () => { const t = A.tab, ps = TABS[t].pages, p = (A.ui.pages || {})[t]; return p in ps ? p : PAGE_TAB[A.ui.tab] === t && A.ui.tab in ps ? A.ui.tab : Object.keys(ps)[0]; } },
 });
 A.utc0 = c => A.flight?.resolved.sync.clips[c.id]?.utc0 ?? null;
+// a clip's thermal video, as a clip of its own (its id, file and size; the clip's clock), made once for each state
+const views = new WeakMap();
+function thermalOf(c) {
+  if (!views.has(c.thermal)) views.set(c.thermal, { ...c, ...c.thermal, sensor: 'thermal', view_of: c.id, proxy: null });
+  return views.get(c.thermal);
+}
+/** The clip a video belongs to: its own id, or the clip's for a thermal video. */
+const pid = c => c?.view_of || c?.id;
+A.pid = pid;
+/** The video of clip c shown now: its own, or its thermal video when Thermal is chosen. */
+A.shownOf = c => c?.thermal && A.ui.view === 'thermal' ? thermalOf(c) : c;
 A.layout = new Layout(A);
 
 // ------------------------------------------------------------------ this computer's view settings
@@ -87,7 +100,7 @@ async function onSync(m) {
   if (m.type === 'ann' && m.fid === A.fid) A.ann.load();
   if (m.type === 'nav' && m.folder === folder) {
     if (m.fid !== A.fid) return openFlight(m.fid, { cid: m.cid, t: m.t }, true);
-    if (m.cid !== A.cid) return A.openClip(m.cid, m.t + 0.0002, true);
+    if (m.cid !== A.vid) return A.openClip(m.cid, m.t + 0.0002, true, true);
     if (!A.viewer.playing) A.viewer.seek(m.t + 0.0002, true);
   }
 }
@@ -97,7 +110,7 @@ function sendNav(v, playing, force = false) {
   const key = `${v.clip.id}:${v.t.toFixed(4)}:${playing}`;
   if (!force && (key === lastNav || (playing && performance.now() - lastSent < 100))) return;
   lastNav = key; lastSent = performance.now();
-  A.sync.send('nav', { folder: A.state.project.folder, fid: A.fid, cid: v.clip.id, t: v.t, playing });
+  A.sync.send('nav', { folder: A.state.project.folder, fid: A.fid, cid: v.clip.id, t: v.t, playing });       // cid: the video shown (a thermal one's own id)
 }
 addEventListener('beforeunload', () => { if (A.only) A.sync.send('bye', { panel: A.only, geom: geom() }); });
 
@@ -109,14 +122,17 @@ function start() {
 
 // ------------------------------------------------------------------ workspace
 function workspace() {
+  A.viewer?.close?.();
   const ctl = (label, title, f, attrs = {}) => h('button', { title, 'aria-label': title, onclick: f, ...attrs }, label);
   const guides = ctl('Guides', 'Draw the horizon and the sun’s bearing as the logs have them', e => { A.viewer.guides = !A.viewer.guides; e.currentTarget.setAttribute('aria-pressed', String(A.viewer.guides)); A.viewer.draw(); }, { class: 'toggle', 'aria-pressed': 'false' });
   A.layout.build({
     view: {
       header: [h('span', { class: 'ph-title' }, 'Video'), h('span', { class: 'ph-sub', id: 'view-sub' }), h('span', { class: 'grow' }),
+        h('span', { class: 'seg', id: 'view-switch', role: 'group', 'aria-label': 'Which video', hidden: true },
+          ctl('RGB', 'Show the wide (color) video', () => A.setView('wide'), { class: 'pb text', 'data-view': 'wide' }),
+          ctl('Thermal', 'Show the thermal video filmed with it', () => A.setView('thermal'), { class: 'pb text', 'data-view': 'thermal' })),
         ctl('Layers ▾', 'Choose what shows on the video, paused and playing (L shows or hides them all)', e => layersMenu(e.currentTarget), { class: 'pb text', id: 'layers-btn' }),
         ctl('Picture ▾', 'Brightness, contrast, color and sharpness of the picture, to help see edges', e => pictureMenu(e.currentTarget), { class: 'pb text', id: 'picture-btn' }),
-        ctl('Save frame', 'Save the frame on screen as shown, at full resolution, with its camera details, into a folder you choose', e => busy(e.currentTarget, () => saveFrame(A)), { class: 'pb text' }),
         ctl('⤢ Fit panes', 'Resize the panes so the video fills its pane, with no black margins', () => A.layout.fitVideo(), { class: 'pb text' })],
       body: h('div', { class: 'pane-body col-body' }, h('div', { id: 'stage' }),
         h('div', { id: 'controls' },
@@ -143,7 +159,7 @@ function workspace() {
   });
   A.viewer = new Viewer($('#stage'), { time: onTime, ended: playOn, landed: (v, quiet) => { if (!quiet) sendNav(v, false); }, cursor: p => { A.cursor = p; readout(); A.ann?.cursor(p); } });
   $('#stage').append(h('div', { class: 'zoombox' }, ctl('+', 'Zoom in (or scroll)', () => A.viewer.zoom(1.5)), ctl('−', 'Zoom out', () => A.viewer.zoom(1 / 1.5)), ctl('Fit', 'Fit the picture (double-click)', () => A.viewer.fit())));
-  A.timeline = new Timeline($('#tl-body'), goUTC, (id, def) => A.ui.feeds[id] ?? def, it => A.ann.go(it, true));
+  A.timeline = new Timeline($('#tl-body'), goUTC, (id, def) => A.ui.feeds[id] ?? def, it => A.ann.go(it, true, false));
   A.timeline.oncut = c => setCut(A, c);
   A.map = new MapView($('#map'), goUTC, A.ui.map_base);
   A.map.m.on('dragstart', () => { if (A.ui.follow) { A.ui.follow = false; followShown(); A.saveUI(); } });
@@ -160,6 +176,20 @@ function followShown() {
   if (A.map.d3) A.map.d3.follow = !!A.ui.follow;
   if (A.ui.follow) { A.map.recenter(true); A.map.d3?.closeIn(); }
 }
+/** Close in on where the work is, as a follow starts: the timeline 15 s either side of now, the map about 50 m across
+ *  around the drone, following it. Only once: afterwards the zoom is the person's. */
+A.closeIn = () => {
+  const t = A.timeline.now; if (t != null) A.timeline.setView(t - 15, t + 15);
+  const p = A.map.pos;
+  if (p) {
+    const sz = A.map.m.getSize(), across = Math.max(100, Math.min(sz.x, sz.y));
+    const z = Math.log2(156543.03392 * Math.cos(p.lat * Math.PI / 180) * across / 50);
+    A.map.m.setView([p.lat, p.lon], Math.min(22, Math.max(3, z)), { animate: false });
+  }
+  if (!A.ui.follow) { A.ui.follow = true; A.saveUI(); }
+  const b = $('#follow-btn'); b?.setAttribute('aria-pressed', 'true'); A.map.follow = true;
+  if (A.map.d3) { A.map.d3.follow = true; A.map.d3.closeIn(); }
+};
 /** The map in 2D or 3D. three.js is loaded the first time 3D is shown. */
 function map3dShown() {
   const on = !!A.ui.map3d, b = $('#map3d-btn'); if (!b) return;
@@ -170,7 +200,7 @@ function map3dShown() {
   const slow = setTimeout(() => { wait.textContent = 'The 3D view is taking long to load. If it stays blank, press 3D to go back to the flat map, and restart the program.'; }, 8000);
   loadThree().then(() => {
     clearTimeout(slow); wait.remove();
-    const d = new Map3D($('#map3d'), it => A.ann.go(it, true), goUTC, { layers: A.ui.map3d_layers, orient: A.ui.map3d_orient,
+    const d = new Map3D($('#map3d'), it => A.ann.go(it, true, false), goUTC, { layers: A.ui.map3d_layers, orient: A.ui.map3d_orient,
       onChange: c => { if (c.layers) A.ui.map3d_layers = { ...c.layers }; if (c.orient) A.ui.map3d_orient = c.orient; A.saveUI(); } });
     d.follow = !!A.ui.follow; d.onDrag = () => { A.ui.follow = false; followShown(); A.saveUI(); };
     A.map.attach3d(d); if (d.follow) d.closeIn();
@@ -243,24 +273,34 @@ function feedsMenu(btn) {
 }
 
 /** The program's name and version, at the right of the header: a link to About. */
-const appName = () => h('button', { class: 'link appname', title: `About ${A.state.app.name}`, onclick: () => A.goPage('about') }, `${A.state.app.name} ${A.state.app.version}`);
+// the program's name and version, as a small card at the right of the top bar: a click opens Settings › About
+const appName = () => h('button', { class: 'appname', title: `About ${A.state.app.name} (Settings › About)`, onclick: () => A.goPage('about') },
+  h('img', { src: '/static/icon.svg', alt: '', width: 20, height: 20 }), h('b', {}, A.state.app.name), h('span', {}, A.state.app.version));
+/** RGB | Thermal above the video, for a clip filmed with a thermal video too. */
+function viewSwitch() {
+  const s = $('#view-switch'); if (!s) return;
+  s.hidden = !A.clip?.thermal;
+  const now = A.vclip?.sensor === 'thermal' ? 'thermal' : 'wide';
+  for (const b of s.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.view === now));
+}
 function bar() {
   const p = A.state.project;
   if (!p) {                         // no project open: the Project tab has them
     document.title = A.state.app.name;
-    $('#bar').replaceChildren(h('b', {}, A.state.app.name), h('span', { class: 'muted' }, `version ${A.state.app.version}`), h('div', { id: 'dock' }), h('span', { class: 'grow' }),
-      h('span', { class: 'muted' }, 'No project open: open or create one in Project › Saved.'), appName());
+    $('#bar').replaceChildren(h('span', { class: 'muted' }, 'No project open: create one in Project › Current, or open one in Saved.'), h('div', { id: 'dock' }), h('span', { class: 'grow' }), appName());
     A.layout.dock(); const sub = $('#view-sub'); if (sub) sub.textContent = '';
     return;
   }
   if (!A.only) document.title = `${p.name} – ${A.state.app.name}`;
+  // the project and the flight open (flights are chosen in Project › Current, clips on the timeline or in Setup › Flight)
   $('#bar').replaceChildren(...[h('b', {}, p.name),
-    p.flights.length ? h('select', { 'aria-label': 'Flight', onchange: e => openFlight(e.target.value) }, p.flights.map(f => h('option', { value: f.id, selected: f.id === A.fid }, f.name))) : null,
-    A.flight && h('select', { 'aria-label': 'Clip', onchange: e => A.openClip(e.target.value) }, A.flight.clips.map(c => h('option', { value: c.id, selected: c.id === A.cid }, `${c.name} (${dur(c.media.duration)})`))),
+    A.flight ? h('button', { class: 'link barflight', title: 'Choose another flight in Project › Current', onclick: () => A.goPage('project') }, A.flight.name)
+      : p.flights.length ? h('button', { class: 'link barflight', onclick: () => A.goPage('project') }, 'Choose a flight in Project › Current') : null,
     h('div', { id: 'dock' }), h('span', { class: 'grow' }),
     p.root_missing && h('button', { class: 'danger', onclick: () => A.goPage('project') }, p.data_root ? 'Data folder is missing…' : 'Choose the data folder…'), appName()].filter(Boolean));
   A.layout.dock();
-  const sub = $('#view-sub'); if (sub) sub.textContent = A.clip ? `${A.flight.name} · ${A.clip.name}` : '';
+  const sub = $('#view-sub'); if (sub) sub.textContent = A.clip ? `${A.flight.name} · ${A.vclip.name}` : '';
+  viewSwitch();
 }
 function side() {
   setUnits(A.ui.units, A.flight?.tz_h);
@@ -288,6 +328,10 @@ A.uiChanged = () => uiChanged();
 A.goPage = page => { const t = PAGE_TAB[page]; A.ui.tab = t; (A.ui.pages ||= {})[t] = page; A.saveUI(); side(); };
 A.goUTC = utc => goUTC(utc);
 A.openFlight = id => openFlight(id);
+/** A state from a background check (a job's progress) that still has the project and flight open here: it can simply be
+ *  taken. Anything else (the program restarted, or the project was closed or changed in another window) goes through
+ *  A.update, which redraws for it. */
+const stillHere = st => !!st?.project && st.project.folder === A.state?.project?.folder && (!A.fid || st.project.flights.some(f => f.id === A.fid));
 /** While a background job runs (matching the log to the picture), look in now and then and redraw. */
 let watching = null;
 A.watchJobs = () => {
@@ -295,14 +339,14 @@ A.watchJobs = () => {
   watching = setTimeout(async () => {
     const st = await api('state').catch(() => null); if (!st) return;
     const was = A.flight?.motion_job, now = st.project?.flights.find(f => f.id === A.fid)?.motion_job;
-    if (now && !now.error) { A.state = st; if (A.page === 'sync') side(); A.watchJobs(); }
+    if (now && !now.error && stillHere(st)) { A.state = st; if (A.page === 'sync') side(); A.watchJobs(); }
     else { await A.update(st); if (was && !now?.error) toast('The log is matched to the picture’s movement. See Sync.'); }
   }, 1500);
 };
 /** Annotations changed: the timeline and map show them too. */
 A.annChanged = () => {
   A.timeline.setMarks(A.ann.events()); A.timeline.setPoints([...A.ann.fol.feeds(), ...vesselFeeds(A)]);
-  const m = A.ann.mapData(); A.map.setMarks(m.tracks, m.lines, m.events, it => A.ann.go(it, true), m.steps, m.behs);
+  const m = A.ann.mapData(); A.map.setMarks(m.tracks, m.lines, m.events, it => A.ann.go(it, true, false), m.steps, m.behs);
   headings();
   if (A.page === 'camera') side();
 };
@@ -322,15 +366,18 @@ A.update = async (st, { remote = false, quiet = false } = {}) => {
     if (A.only) { A.viewer?.load(null); A.viewer = null; start(); }
     else {
       if (!A.viewer || had) workspace();
-      A.viewer.load(null); A.ui.tab = 'project'; (A.ui.pages ||= {}).project = 'saved'; bar(); side(); await loadSeries(true); await A.ann.load(); readout();
+      A.viewer.load(null); A.ui.tab = 'project'; (A.ui.pages ||= {}).project = 'project'; bar(); side(); await loadSeries(true); await A.ann.load(); readout();
     }
   }
   else {
     if (had !== st.project.folder || !A.viewer) { workspace(); A.fid = A.cid = null; }
-    if (!A.flight) await openFlight(st.project.flights[0]?.id, null, remote);
+    if (!A.flight) {           // where this project was left on this computer: its flight, clip and moment
+      const r = A.ui.resume?.[st.project.id], back = r && st.project.flights.some(f => f.id === r.fid);
+      await openFlight(back ? r.fid : st.project.flights[0]?.id, back ? { cid: r.cid, t: r.t } : null, remote);
+    }
     else {
       if (!A.clip) A.cid = A.flight.clips[0]?.id;
-      bar(); side(); await loadSeries(false); await A.ann.load(); A.viewer.load(A.clip, A.viewer.clip?.id === A.cid ? A.viewer.t + 0.0002 : 0, true); playNote();
+      bar(); side(); await loadSeries(false); await A.ann.load(); A.viewer.load(A.vclip, A.viewer.clip?.id === A.vid ? A.viewer.t + 0.0002 : 0, true); playNote();
     }
   }
   if (A.flight?.motion_job && !A.flight.motion_job.error) A.watchJobs();
@@ -348,10 +395,13 @@ async function loadSeries(fit) {
 async function openFlight(id, at = null, quiet = false) {
   want.fid = id || null;
   if (id && !A.state.project.flights.find(f => f.id === id)?.resolved) A.state = await api('state');     // worked out on first opening
-  A.fid = id || null; A.cid = at?.cid && A.flight?.clips.some(c => c.id === at.cid) ? at.cid : A.flight?.clips[0]?.id || null;
+  A.fid = id || null;
+  const at0 = at?.cid && A.flight?.clips.find(c => c.id === at.cid || c.thermal?.id === at.cid);
+  A.cid = at0 ? at0.id : A.flight?.clips[0]?.id || null;
+  if (at0 && at.cid !== at0.id) A.ui.view = 'thermal';
   A.ann.undos = []; A.ann.sel = null; A.ann.focus = null; A.ann.meas.done(); if (A.ann.fol.active) A.ann.fol.stop();
   if (A.cut?.fid !== A.fid) setCut(A, null);       // a clip marked for export belongs to its flight
-  bar(); side(); await loadSeries(true); await A.ann.load(); A.viewer.load(A.clip, at ? at.t + 0.0002 : 0, quiet); playNote(); if (!A.clip) readout();
+  bar(); side(); await loadSeries(true); await A.ann.load(); A.viewer.load(A.vclip, at ? at.t + 0.0002 : 0, quiet); playNote(); if (!A.clip) readout();
   A.layout.autoFit();
   prepare();
 }
@@ -360,25 +410,41 @@ async function openFlight(id, at = null, quiet = false) {
 async function prepare() {
   const f = A.flight; if (!f || A.only) return;
   const need = f.clips.filter(c => !c.play.ready && c.play.progress == null && !c.play.error && !c.missing).sort((a, b) => (b.id === A.cid) - (a.id === A.cid));
-  for (const c of need) { const st = await api(`clip/${c.id}/proxy`, {}).catch(() => null); if (!st || A.flight?.id !== f.id) return; A.state = st; }
+  for (const c of need) { const st = await api(`clip/${c.id}/proxy`, {}).catch(() => null); if (!st || A.flight?.id !== f.id) return; if (!stillHere(st)) return A.update(st); A.state = st; }
   if (need.length) playNote();
 }
-A.openClip = (id, t = 0, quiet = false) => { A.cid = id; bar(); side(); A.layout.autoFit(); A.timeline.set(A.series, spans(), A.flight.tz_h); A.map.setFlight(A.series, spans()); A.viewer.load(A.clip, t, quiet); playNote(); };
+/** Open a clip at media time t. `id` is a clip's, or its thermal video's (which shows the thermal video). With `exact`,
+ *  the video named is shown (a clip's own id: its wide video); otherwise the one chosen (wide or thermal) stays. */
+A.openClip = (id, t = 0, quiet = false, exact = false) => {
+  const c = A.flight?.clips.find(x => x.id === id || x.thermal?.id === id); if (!c) return;
+  A.cid = c.id;
+  if (c.thermal?.id === id) A.ui.view = 'thermal'; else if (exact && c.thermal) A.ui.view = 'wide';
+  bar(); side(); A.layout.autoFit(); A.timeline.set(A.series, spans(), A.flight.tz_h); A.map.setFlight(A.series, spans()); A.viewer.load(A.vclip, t, quiet); playNote();
+};
+/** Go to media time t of a video (a clip's, or its thermal video's), as an annotation names it: the same one is only moved. */
+A.goClip = (id, t) => id === A.vid ? A.viewer.seek(t) : A.openClip(id, t, false, true);
+/** Show the clip's wide or thermal video, at the same moment. */
+A.setView = view => {
+  if (!A.clip?.thermal || A.ui.view === view) return;
+  const t = A.viewer.t; A.ui.view = view; A.saveUI();
+  A.viewer.load(A.vclip, t + 0.0002); playNote(); bar(); side(); A.annChanged?.();
+};
 
 let poll = null;
 function playNote() {
   clearTimeout(poll);
-  const c = A.clip, b = $('#play'); if (!c || !b) return;
+  const c = A.vclip, b = $('#play'); if (!c || !b) return;
   b.disabled = !c.play.ready;
   if (c.play.ready || c.missing) return;
-  const again = () => { poll = setTimeout(async () => { const st = await api('state').catch(() => null); if (!st || A.cid !== c.id) return; A.state = st; if (A.clip?.play.ready) { A.viewer.load(A.clip, A.viewer.t + 0.0002, true); toast('The playback copy is ready.'); } playNote(); }, 1500); };
+  const again = () => { poll = setTimeout(async () => { const st = await api('state').catch(() => null); if (!st || A.vid !== c.id) return; if (!stillHere(st)) return A.update(st); A.state = st; if (A.vclip?.play.ready) { A.viewer.load(A.vclip, A.viewer.t + 0.0002, true); toast('The playback copy is ready.'); } playNote(); }, 1500); };
   if (c.play.error) { b.title = 'The playback copy failed: ' + c.play.error; toast(b.title, true); return; }
   if (c.play.progress != null) { b.textContent = c.play.progress ? Math.round(c.play.progress * 100) + '%' : 'Waiting'; b.title = c.play.progress ? 'Making a small copy for playing. Stepping works meanwhile.' : 'Waiting for the copies of other clips to be made first. Stepping works meanwhile.'; return again(); }
   b.textContent = 'Play'; b.disabled = false; b.title = 'Make a small copy of this video for playing';
 }
 document.addEventListener('click', e => {        // a clip with no playback copy yet: Play makes one
-  if (e.target.id !== 'play' || !A.clip || A.clip.play.ready || A.clip.play.progress != null) return;
-  busy(null, async () => { A.state = await api(`clip/${A.clip.id}/proxy`, {}); toast('Making a small copy for playing. It is made once.'); playNote(); });
+  const c = A.vclip;
+  if (e.target.id !== 'play' || !c || c.play.ready || c.play.progress != null) return;
+  busy(null, async () => { A.state = await api(`clip/${c.id}/proxy`, {}); toast('Making a small copy for playing. It is made once.'); playNote(); });
 });
 
 // ------------------------------------------------------------------ moving through time
@@ -403,14 +469,15 @@ const ordered = () => [...(A.flight?.clips || [])].sort((a, b) => (A.utc0(a) ?? 
 function crossTo(t, dir) {
   const v = A.viewer, d = v.clip.media.duration;
   if (t >= 0 && t < d) return v.seek(t);
-  const list = ordered(), i = list.findIndex(c => c.id === v.clip.id), next = list[i + (dir > 0 ? 1 : -1)];
+  const list = ordered(), i = list.findIndex(c => c.id === pid(v.clip)), next = list[i + (dir > 0 ? 1 : -1)];
   if (!next) { toast(dir > 0 ? 'That’s the end of the last clip.' : 'That’s the start of the first clip.'); return v.seek(dir > 0 ? d : 0); }
   A.openClip(next.id, dir > 0 ? 0 : next.media.duration - 0.001);
 }
 /** A clip played to its end: go straight on into the next one filmed, still playing. */
 function playOn(v) {
-  const list = ordered(), next = list[list.findIndex(c => c.id === v.clip?.id) + 1];
-  if (!next || !next.play?.ready) return false;
+  const list = ordered(), next = list[list.findIndex(c => c.id === pid(v.clip)) + 1];
+  const shown = next?.thermal && A.ui.view === 'thermal' ? next.thermal : next;
+  if (!next || !shown.play?.ready) return false;
   A.openClip(next.id, 0, false);
   v.play();
   return true;
@@ -418,7 +485,7 @@ function playOn(v) {
 async function stepFrame(by) {
   const v = A.viewer; if (!v?.clip) return;
   if (await v.stepFrames(by)) {          // already the first or last frame
-    const list = ordered(), i = list.findIndex(c => c.id === v.clip.id), next = list[i + (by > 0 ? 1 : -1)];
+    const list = ordered(), i = list.findIndex(c => c.id === pid(v.clip)), next = list[i + (by > 0 ? 1 : -1)];
     if (next) A.openClip(next.id, by > 0 ? 0 : next.media.duration - 0.001);
   }
 }
@@ -429,7 +496,17 @@ function goUTC(utc) {
   if (!c) return toast('No clip covers that moment.');
   c.id === A.cid ? A.viewer.seek(utc - A.utc0(c)) : A.openClip(c.id, utc - A.utc0(c));
 }
+/** Remember where the open project is (flight, clip, moment), on this computer, to come back to it next time. */
+let leftAt = 0;
+function remember(v) {
+  const p = A.state?.project; if (!p || A.only || !A.fid || !v.clip || v.playing) return;
+  const r = { fid: A.fid, cid: v.clip.id, t: Math.round(v.t * 1000) / 1000 }, old = A.ui.resume?.[p.id];       // cid: the video shown
+  if (old && old.fid === r.fid && old.cid === r.cid && Math.abs(old.t - r.t) < 0.001) return;
+  (A.ui.resume ||= {})[p.id] = r;
+  clearTimeout(leftAt); leftAt = setTimeout(() => A.saveUI(), 1500);
+}
 function onTime(v) {
+  remember(v);
   const b = $('#play'); if (b && v.clip?.play.ready) b.textContent = v.playing ? 'Pause' : 'Play';
   const u = v.clip ? A.utc0(v.clip) : null, utc = u == null ? null : u + v.t;
   A.timeline.at(utc); A.map.vesselAt(utc);
@@ -466,7 +543,7 @@ document.addEventListener('keydown', e => {
   const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (mod && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return jump(e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 30 : 10); }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  const k = { ' ': () => A.clip.play.ready ? A.viewer.toggle() : $('#play').click(), ArrowLeft: () => stepSeconds(e.shiftKey ? -10 : -1), ArrowRight: () => stepSeconds(e.shiftKey ? 10 : 1), ',': () => stepFrame(-1), '.': () => stepFrame(1) }[e.key];
+  const k = { ' ': () => A.vclip.play.ready ? A.viewer.toggle() : $('#play').click(), ArrowLeft: () => stepSeconds(e.shiftKey ? -10 : -1), ArrowRight: () => stepSeconds(e.shiftKey ? 10 : 1), ',': () => stepFrame(-1), '.': () => stepFrame(1) }[e.key];
   if (k) { e.preventDefault(); k(); }
 });
 

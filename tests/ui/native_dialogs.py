@@ -25,11 +25,10 @@ async def main():
         pg, js = P.pg, P.js
         await P.open_test_project()
         await js("__app.viewer.seek(61.5)"); await P.wait(1500)
-        await pg.click('button:text-is("Save frame")'); await P.wait(3000)
+        await P.top("Export"); await P.wait(500); await pg.click('button:text-is("Export current frame…")'); await P.wait(3000)
         check(await pg.locator('dialog [aria-label="Folder path"]').count() == 0, "no page picker: the computer's own dialog")
         await P.top("Export"); await P.wait(600)
-        await pg.click('button:text-is("Steps…")'); await P.wait(1500)
-        await pg.click('button:text-is("Mark a clip from here")'); await P.wait(500)
+        await pg.click('button:text-is("Export video clip…")'); await P.wait(500)
         await pg.click('button:text-is("Export clip…")')
         t = ""
         for _ in range(60):
@@ -38,7 +37,7 @@ async def main():
             if t.startswith("Made"):
                 break
         files = await P.until(lambda: sorted(x.suffix for x in out.iterdir()) if t.startswith("Made") else [], 10)
-        check(files.count(".jpg") == 1 and ".csv" in files and ".mp4" in files and ".srt" in files, "the frame, table and clip saved where the dialog said", files)
+        check(files.count(".jpg") == 1 and ".mp4" in files and ".srt" in files, "the frame and clip saved where the dialog said", files)
         check(await js("__app.ui.export_dir") == str(out), "the folder remembered")
         check(not P.errors, "no errors in the page", P.errors)
         await b.close()

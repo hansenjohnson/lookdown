@@ -269,9 +269,9 @@ def test_server_and_export(tmp_path, make_video, monkeypatch):
             k = r["behaviors"][0]["step"]
             assert k in (1, 2) and next(x for x in r["steps"] if x["k"] == k)["behaviors"] == ["Blow"]
             s, r = await call("GET", f"flight/{fid}/metrics")
-            assert r["summaries"][0]["behaviors"][0] == {"name": "Blow", "n": 1, "per_min": pytest.approx(12, rel=0.01), "per_min_in_view": pytest.approx(12, rel=0.01)}
+            assert r["summaries"][0]["blows"] == {"n": 1, "per_min": pytest.approx(12, rel=0.01), "per_min_in_view": pytest.approx(12, rel=0.01)}
             assert r["measurements"]["animals"][0]["n_used"] == 0        # a grade of 3 is left out
-            for which in ("steps", "follows", "behaviors", "surfacings", "measurements", "widths", "all"):
+            for which in ("steps", "follows", "behaviors", "measurements", "widths", "all"):
                 text = await (await c.get(f"/api/flight/{fid}/{which}.csv")).text()
                 rows = list(csv.DictReader(io.StringIO(text)))
                 assert rows, which
@@ -286,6 +286,16 @@ def test_server_and_export(tmp_path, make_video, monkeypatch):
             save = tmp_path / "saved here"; save.mkdir()
             s, r = await call("POST", f"flight/{fid}/export", {"open": True, "folder": str(save)})
             assert s == 200 and opened == [r["folder"]] and Path(r["folder"]).parent == save
+            full = {str(x.relative_to(r["folder"])) for x in Path(r["folder"]).rglob("*.csv")}
+            assert {"follows/steps.csv", "follows/follows.csv", "measurements/averages.csv", "all_annotations.csv", "frames.csv"} <= full
+            # only the parts chosen (Export › Data), with the settings and README always
+            s, part = await call("POST", f"flight/{fid}/export", {"open": False, "folder": str(save), "include": ["steps", "metrics"]})
+            got = {str(x.relative_to(part["folder"])) for x in Path(part["folder"]).rglob("*") if x.is_file()}
+            assert got == {"follows/steps.csv", "follows/step_points.csv", "follows/follows.csv", "measurements/averages.csv",
+                           "measurements/calibration.csv", "settings.json", "README.txt"}
+            assert "Chosen to export: Follow steps, Metrics" in (Path(part["folder"]) / "README.txt").read_text()
+            assert (await call("POST", f"flight/{fid}/export", {"folder": str(save), "include": []}))[0] == 400
+            assert (await call("POST", f"flight/{fid}/export", {"folder": str(save), "include": ["nope"]}))[0] == 400
             s1, r1 = await call("POST", f"flight/{fid}/steps.csv", {"folder": str(save)})
             s2, r2 = await call("POST", f"flight/{fid}/steps.csv", {"folder": str(save)})
             assert s1 == s2 == 200 and Path(r1["path"]).read_text().startswith("follow_id") and r2["path"].endswith("_steps_2.csv")
@@ -307,7 +317,7 @@ def test_server_and_export(tmp_path, make_video, monkeypatch):
             assert (await call("POST", "pick/folder", {"start": str(save), "prompt": "x"}))[1] == {"path": str(save)}
             return r["folder"]
     out = Path(asyncio.run(go()))
-    for p in ("README.txt", "settings.json", "follows/steps.csv", "follows/behaviors.csv", "follows/state_runs.csv", "follows/step_points.csv",
+    for p in ("README.txt", "settings.json", "follows/steps.csv", "follows/behaviors.csv", "follows/step_points.csv",
               "measurements/measurements.csv", "measurements/points.csv", "measurements/widths.csv", "measurements/images.csv", "measurements/averages.csv"):
         assert (out / p).is_file(), p
     imgs = sorted((out / "measurements" / "images").glob("*.jpg"))

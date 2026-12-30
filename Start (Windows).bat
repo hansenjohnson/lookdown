@@ -43,5 +43,7 @@ if errorlevel 1 (
   copy /y requirements.lock ".venv\requirements.installed" >nul
 )
 :run
+rem a double-clickable icon (the Desktop and the Start menu), made the first time and again if this folder moves
+".venv\Scripts\python.exe" -m app --install-shortcut --if-needed
 ".venv\Scripts\python.exe" -m app %*
 if errorlevel 1 pause

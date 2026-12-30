@@ -2,6 +2,52 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.27.0 — 2026-12-30
+
+- **Export:** the clip's button is **Export video clip…**, at the right as Export current frame… is; it marks a clip from the frame on screen.
+- **Metrics:** times above water, below water and out of view, each on its own row, and the **blow rate** as the only behavior rate. Surfacings and dives are gone, from Metrics and the exports (the Surfacings and dives part, `state_runs.csv`): a follow's steps are too far apart to time them. `follows.csv` has `blows`, `blows_per_min` and `blows_per_min_in_view` in place of `surfacings`, `dives` and `behaviors`; every behavior is still in `behaviors.csv`.
+- **New project** only shows while no project is open: close the open project first.
+- **The battery's charge** (from the flight log) is a feed for the timeline (Show ▾ › Flight log › Battery).
+
+## 0.26.1 — 2026-12-30
+
+- **Fixed:** an error ("Cannot read properties of null (reading 'template')") when the window was resized, or a video redrawn, just as a project closed or another opened. The page built for the old project stops drawing, and drawing with no project open does nothing. Background checks (a playback copy being made, the log being matched) that find the project gone or changed redraw the page for it rather than half-taking it.
+
+## 0.26.0 — 2026-12-30
+
+- **A new platform: the DJI Mavic 3TA**, with its wide and thermal cameras (lenses from DJI's specifications; not yet checked against a calibration object).
+- **Thermal video.** Its thermal video (`_T`) joins each clip filmed with it, and **RGB | Thermal** above the video switches between them at the same moment. Everything works on either: follows, measurements, positions (each with its own lens), exporting frames and clips. An annotation belongs to the video it was made on; picking it goes there. The choice is remembered.
+- Split-screen videos (`_S`) and still pictures are left out when finding flights. A card copied whole is named by the folders above `DCIM` (such as *2026-08-13-NEA-DR 1T*).
+- Setup › Camera shows the thermal camera's lens; Setup › Flight says which clips have a thermal video.
+
+## 0.25.0 — 2026-12-30
+
+- **The Lookdown icon**: a lookdown fish looking down over the water. It is the browser tab's icon, the name card's at the top right, and in Settings › About.
+- **A double-clickable icon**, as Spyhop has: the first start makes Lookdown in Applications (and Launchpad) and on the Desktop on a Mac, on the Desktop and in the Start menu on Windows, and in the applications menu and on the Desktop on Linux. It opens the start file in a Terminal or console window, which Lookdown needs. It is made on the computer, so it isn't held back as a downloaded file, and made again if the folder moves (`python -m app --install-shortcut` makes it by hand).
+- Settings › About starts with the name, version and icon; its longer notes are behind **i** buttons.
+
+## 0.24.0 — 2026-12-30
+
+- **Back where you left off.** A project opens on the flight, clip and moment it was left at, on this computer.
+- **About is the last tab of Settings.** The name and version at the top right are now a small card that opens it.
+- **The guide's contents stay in view**, as in Spyhop: beside the text in a wide pane, or in a narrow one as a bar across the top naming the section being read (click it for the list). The section being read is marked as you scroll.
+- **Export, rearranged.** The title is just "Export". **Imagery**: Export current frame and Export clip. **Data**: tick boxes for each part (follow steps, behaviors, surfacings and dives, metrics, measurements, measurement images, vessel, all annotations, frame table), Select all and Deselect all, and one Export… that writes the parts ticked into one new folder; the choice is remembered. The metrics (each follow's summary, the averages and calibration) are a part of their own; the Metrics tab stays, to see them.
+- **No flight and clip menus in the top bar**: it names the project and the flight open, and a click on the flight's name goes to Project › Current to choose another.
+- **Starting a follow closes in**, once: the timeline to 15 s either side of the moment, the map to about 50 m across around the drone, with Follow drone on.
+- **New follow has no step menu**: the time between steps is the Step in Settings › General (which also sets ← →).
+- **The animal is two cells**: its Field ID in the flight (A, B, C…) and its EGNO (optional). A Field ID the flight has picks that animal; a new one makes an animal when the follow or measurement starts; in an open record it gives the record to that animal, and an animal left with no records is removed.
+- Two exports in the same second each get a folder of their own.
+
+## 0.23.0 — 2026-12-30
+
+- **New project** is in Project › Current, under the open project, and is what the tab shows when no project is open. Project › Saved lists the projects.
+- **Less text in Export and Settings.** Explanations are in a small **i** beside a heading or setting: hover to read it, click to keep it open. Settings › General no longer repeats the timeline's Show ▾.
+- **Picking on the timeline or map only looks.** Clicking a measurement, a follow step, a behavior or a calibration goes to its frame and opens its tab, with it picked out in its table (a step in its follow's step table), but doesn't open it for changing: Continue or Edit does that.
+- **Back to the step:** while a follow is open, **G** (or **⌖ Step**) goes back to the open step's frame after looking elsewhere, keeping what is marked.
+- **Save frame** is only in the Export tab now (no longer above the video).
+- **The pointer's place on the map** (the point under the pointer on a paused frame) is drawn above everything, the boat included, in 2D and 3D.
+- **A 3D boat** in the 3D map: a hull, cabin and bridge 15 m long, 5 m wide and 5 m tall, turned to its course, drawn larger when far away so it can still be seen.
+
 ## 0.22.0 — 2026-12-30
 
 - **A user guide** (`docs/USER_GUIDE.md`), also in the program under **Settings › Guide**, with its contents and links between sections. It starts with a quick start that takes one flight from video to export, then covers projects, setup and the clocks, watching the video, follows, body condition, calibration, Metrics, export, the survey vessel, settings, what to do when something goes wrong, and what to know about the numbers.

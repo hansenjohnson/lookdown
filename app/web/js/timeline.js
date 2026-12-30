@@ -14,6 +14,7 @@ export const PLOTS = [
   { k: 'pitch', label: () => 'Camera pitch (°)', n: 0, fixed: [-90, 0] },
   { k: 'heading', label: () => 'Camera heading (°)', n: 0, fixed: [0, 360], wrap: true },
   { k: 'speed', label: () => `Drone speed (${unitOf('speed')})`, n: 1, off: true, conv: 'speed' },
+  { k: 'battery', label: () => 'Battery (%)', n: 0, off: true, fixed: [0, 100] },
 ];
 const label = q => typeof q.label === 'function' ? q.label() : q.label;
 const L = 128, R = 14, AXIS = 18;

@@ -2,9 +2,9 @@
 
 *Working title.* Lookdown turns drone video of whales into time-aligned, georeferenced measurements of movement, behavior and body condition. It runs on your own computer (Mac, Windows or Linux) in a browser window, and only ever reads your imagery and logs.
 
-- **Flights**: finds the flights in a folder of drone videos and matches each to its flight log, lidar log and the survey vessel's track.
+- **Flights**: finds the flights in a folder of drone videos and matches each to its flight log, lidar log and the survey vessel's track. DJI Inspire 2, Mavic 3 and Mavic 3TA (with its thermal video, to switch to and annotate) so far.
 - **Time**: puts every clock on UTC, from one frame of a filmed GPS clock, with an uncertainty for each.
-- **Follows**: track an animal step by step: its state (above water, below, out of view), its position, its heading and its behaviors. Swim speed, turning rate, surfacings, dives and behavior rates are worked out, with a quality flag and position uncertainty at each step.
+- **Follows**: track an animal step by step: its state (above water, below, out of view), its position, its heading and its behaviors. Times above and below water, swim speed, turning rate and the blow rate are worked out, with a quality flag and position uncertainty at each step.
 - **Body condition**: landmarks, a midline and widths (heights from the side), graded for quality, giving length, body volume, surface area and body area index as CollatriX does.
 - **Calibration**: objects of known length check each flight's scale.
 - **The survey vessel**: its distance, bearing and course relative to the drone and to each whale.
@@ -18,15 +18,16 @@
 3. Double-click **Start (Mac).command** or **Start (Windows).bat**. On Linux, run `./Start\ \(Mac\).command` in a terminal.
    - The first start needs internet: it makes a Python environment in the folder (`.venv`) and installs the packages in `requirements.lock`, the exact versions that were tested. Later starts install again only when those change.
    - On a Mac, if it's blocked, allow it in System Settings → Privacy & Security, then double-click it again.
-4. Lookdown opens in your browser (Chrome or Edge are recommended). Keep the Terminal (or console) window open while you work, and close it to quit. Starting it again while it runs opens another window on the same Lookdown.
+4. The first start also makes a **Lookdown icon**: on a Mac, Lookdown in Applications (and Launchpad) and on the Desktop; on Windows, on the Desktop and in the Start menu; on Linux, in the applications menu and on the Desktop. From then on, double-click the icon to start Lookdown. Drag it to the Dock, or pin it to the taskbar, to keep it handy. If you move the folder, double-click the start file in its new place and the icon is made again.
+5. Lookdown opens in your browser (Chrome or Edge are recommended). Keep the Terminal (or console) window open while you work, and close it to quit. Starting it again while it runs opens another window on the same Lookdown.
 
 To update, replace the folder's files with the new version's (or `git pull`) and start it again. Your projects and settings are kept elsewhere, in this computer's own folder for programs' settings, so they aren't touched.
 
 ## Use
 
-The **[user guide](docs/USER_GUIDE.md)** covers everything, starting with a quick start that takes one flight from video to export. It is also in Lookdown, under **Settings › Guide**. What changed in each version is in the [changelog](CHANGELOG.md), also in **About**.
+The **[user guide](docs/USER_GUIDE.md)** covers everything, starting with a quick start that takes one flight from video to export. It is also in Lookdown, under **Settings › Guide**. What changed in each version is in the [changelog](CHANGELOG.md), also in **Settings › About**.
 
-When reporting a problem, **About › Save diagnostics…** saves a zip of the log files, versions and settings (no annotations or imagery) to send along.
+When reporting a problem, **Settings › About › Save diagnostics…** saves a zip of the log files, versions and settings (no annotations or imagery) to send along.
 
 ## For developers
 

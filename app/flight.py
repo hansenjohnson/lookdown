@@ -61,6 +61,14 @@ def _mode(d, width=10.0):
     return float(np.median(d[np.abs(d - best) < width / 2]))
 
 
+def thermal_view(c: dict) -> dict:
+    """The thermal video filmed with clip `c`, as a clip of its own: its id, file, SRT and size, with `sensor` set and
+    `view_of` naming the clip. It shares the clip's clock."""
+    t = c["thermal"]
+    return {**{k: v for k, v in c.items() if k not in ("thermal", "proxy", "anchor")}, "proxy": None, "anchor": None,
+            **t, "sensor": "thermal", "view_of": c["id"]}
+
+
 class Flight:
     def __init__(self, rec: dict, resolve_path):
         self.rec, self.path = rec, resolve_path
@@ -114,6 +122,10 @@ class Flight:
         self.motion_match = self._motion() if self.log else None
         self.sync = timesync.resolve(clips, self.log_match, self.lidar_match, self.rec.get("log_nudge_s", 0.0), self.motion_match)
         self.log_offset = self.sync["log"]["offset_s"]
+        # a clip's thermal video was filmed with it, so it has the same clock (DJI starts both within a few milliseconds)
+        for c in self.rec["clips"]:
+            if c.get("thermal") and c["id"] in self.sync["clips"]:
+                self.sync["clips"][c["thermal"]["id"]] = {**self.sync["clips"][c["id"]], "view_of": c["id"]}
 
     def _motion(self) -> dict | None:
         """The stored match of the log to the picture's movement, in this flight's camera clock."""
@@ -223,12 +235,26 @@ class Flight:
 
     # ------------------------------------------------------------ frames
     def clip(self, cid: str) -> dict:
-        return next(c for c in self.rec["clips"] if c["id"] == cid)
+        """A clip, or the thermal video filmed with one (as a clip of its own: its id, file, size and `sensor`)."""
+        for c in self.rec["clips"]:
+            if c["id"] == cid:
+                return c
+            if (c.get("thermal") or {}).get("id") == cid:
+                return thermal_view(c)
+        raise StopIteration(cid)
+
+    def all_clips(self) -> list:
+        """Every clip, and the thermal videos filmed with them."""
+        return [x for c in self.rec["clips"] for x in ([c, thermal_view(c)] if c.get("thermal") else [c])]
 
     def lens(self, clip: dict) -> dict:
         """The lens and sensor for a clip: the platform's, with what was changed for this flight. Where the platform's
         camera reads less of its sensor in some video modes (the X5S above 30 fps), the share of width used is chosen by
         the clip's frame rate, unless it was set for the flight."""
+        if clip.get("sensor") == "thermal":           # the thermal camera's own lens and sensor
+            p = dict(self.profile.get("thermal") or self.profile["camera"])
+            p.pop("used_width_by_fps", None)
+            return p
         own = self.rec.get("camera") or {}
         p = {**self.profile["camera"], **own}
         by = self.profile["camera"].get("used_width_by_fps")
@@ -342,6 +368,8 @@ class Flight:
         out = {"utc": r(t + self.log_offset, 2), "lat": r(L["lat"][k], 7), "lon": r(L["lon"][k], 7), "height": r(self.height_at(t), 2),
                "heading": r((L["heading"][k] + corr) % 360, 1), "pitch": r(L["pitch"][k], 1), "roll": r(L["roll"][k], 1), "speed": r(L["speed"][k], 2),
                "baro": r(L["height"][k] + self.launch_m, 2)}
+        if "battery" in L and np.isfinite(L["battery"]).any():          # the battery's charge, in percent, when the log has it
+            out["battery"] = r(L["battery"][k], 0)
         if self.laser:
             out["lidar"] = {"utc": r(self.laser["t"] + self.log_offset, 2),
                             "height": r(np.interp(self.laser["t"], L["t"], L["height"]) + self.laser["diff"], 2)}

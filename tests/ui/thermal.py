@@ -1,0 +1,61 @@
+"""A Mavic 3TA flight (1T): its clip's thermal video, RGB | Thermal above the video, measuring on the thermal video, and
+the thermal camera in Setup › Camera. Uses the project the main walkthrough made."""
+from playwright.async_api import async_playwright
+
+import lib
+from lib import check
+
+FLIGHT = "2026-08-13-NEA-DR 1T"
+
+
+async def main():
+    lib.start()
+    async with async_playwright() as p:
+        b, P = await lib.browser(p)
+        pg, js = P.pg, P.js
+        await P.open_test_project(FLIGHT)
+        await js("__app.setView('wide')"); await P.wait(1500)
+        f = await js("(()=>{const f=__app.flight;return [f.platform, f.clips.length, f.clips[0].name, f.clips[0].thermal?.name, !!f.log, !!f.vessel]})()")
+        check(f == ["dji_mavic3ta", 1, "DJI_20260813132003_0005_V", "DJI_20260813132003_0005_T", True, True],
+              "the Mavic 3TA flight: one clip with its thermal video (the split screen left out), its log and vessel track", f)
+        check(await pg.locator("#view-switch").is_visible(), "RGB | Thermal above the video")
+        await js("__app.viewer.seek(12.0)"); await P.wait(2500)
+        wide = await js("[__app.viewer.clip.sensor||'wide', ...__app.viewer.size]")
+        check(wide == ["wide", 3840, 2160], "RGB: the wide video", wide)
+        await pg.click('#view-switch button[data-view="thermal"]'); await P.wait(2500)
+        th = await js("[__app.viewer.clip.sensor, ...__app.viewer.size, Math.abs(__app.viewer.t - 12) < 0.04, __app.vclip.view_of === __app.cid]")
+        check(th == ["thermal", 640, 512, True, True], "Thermal: the thermal video, at the same moment (to within a frame)", th)
+        check(await js("!!__app.viewer.pose?.position && __app.viewer.pose.cam.w === 640"), "the thermal video placed with its own lens")
+        await P.shot("thermal_frame", "#stage")
+        await P.top("Annotate"); await P.sub("Calibration"); await P.wait(500)
+        await P.key("c"); await P.click_img(1500, 1000, 300); await P.click_img(1900, 1000, 1500)
+        m = await js("(()=>{const m=__app.ann.meas.list.find(x=>x.kind==='calibration');return m&&[m.clip===__app.vid, m.length_m>0]})()")
+        check(m == [True, True], "a calibration measured on the thermal video", m)
+        await pg.click('#view-switch button[data-view="wide"]'); await P.wait(2000)
+        check(await js("__app.viewer.clip.sensor||'wide'") == "wide" and await js("__app.ann.meas.onFrame().length") == 0,
+              "back to RGB: the thermal measurement isn't drawn on the wide video")
+        await pg.locator("[data-keep=meas-list-cal] tr").nth(1).click(); await P.wait(2500)
+        check(await js("__app.viewer.clip.sensor") == "thermal", "picking it goes back to the thermal video")
+        await pg.reload(); await P.wait(5000)
+        check(await js("__app.viewer.clip?.sensor") == "thermal", "the thermal video is chosen again on coming back")
+        await P.top("Setup"); await P.sub("Camera"); await P.wait(800)
+        check("Thermal camera" in await js("document.getElementById('side-body').innerText"), "Setup › Camera: the thermal camera")
+        await P.sub("Flight"); await P.wait(500)
+        check("With its thermal video" in await js("document.getElementById('side-body').innerText"), "Setup › Flight: the clip's thermal video")
+        await pg.click('#view-switch button[data-view="thermal"]'); await P.wait(1500)
+        # the project closed (here, or in another window) while a video is on screen: nothing is drawn for it any more
+        err = await js("fetch('/api/project/close',{method:'POST',headers:{'X-App':'1'}}).then(r=>r.json()).then(st=>{__app.state=st;"
+                       "try{__app.viewer.draw();__app.ann.draw(__app.viewer.canvas.getContext('2d'),{x:0,y:0,s:1});return null}catch(e){return String(e)}})")
+        check(err is None, "drawing with no project open (as for a moment when one closes) does nothing", err)
+        await pg.set_viewport_size({"width": 1400, "height": 900}); await P.wait(800)
+        await js("__app.update(__app.state)"); await P.wait(1500)
+        check(not P.errors, "no errors in the page", P.errors)
+        await js("fetch('/api/project/open',{method:'POST',headers:{'X-App':'1','Content-Type':'application/json'},"
+                 f"body:JSON.stringify({{folder:{repr(str(lib.WORK / 'settings' / 'projects' / 'Test'))}}})}})")
+        await P.wait(1000)
+        await js("__app.ui.view='wide'; __app.saveUI()"); await P.wait(1000)
+        await b.close()
+
+
+if __name__ == "__main__":
+    lib.run(main)

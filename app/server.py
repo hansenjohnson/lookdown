@@ -7,12 +7,11 @@ import csv
 import io
 import json
 import logging
-import math
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,7 +19,8 @@ from aiohttp import web
 
 from . import __version__, annotations, assist, branding, clips, config, diag, measure, media, metrics, motion, native, timesync, vessel
 from .annotations import AnnotationError
-from .flight import PLATFORMS
+from .export import PARTS as EXPORT_PARTS
+from .flight import PLATFORMS, thermal_view
 from .importers import ImportProblem
 from .project import Project, ProjectError, list_folder, list_projects, make_folder
 
@@ -130,8 +130,8 @@ class App:
     def state(self, want: str | None = None) -> dict:
         """Everything the page shows. Flights are worked out in full only when wanted (the one open) or already worked out."""
         out = {"app": {"name": branding.NAME, "slug": branding.SLUG, "tagline": branding.TAGLINE, "version": __version__}, "project": None,
-               "notices": list(config.NOTICES),
-               "platforms": {k: {x: v[x] for x in ("name", "camera", "camera_note", "heading_ref", "heading_note")} for k, v in PLATFORMS.items()},
+               "notices": list(config.NOTICES), "export_parts": [{"id": i, "name": n, "files": w} for i, n, w in EXPORT_PARTS],
+               "platforms": {k: {x: v.get(x) for x in ("name", "camera", "camera_note", "thermal", "thermal_note", "heading_ref", "heading_note")} for k, v in PLATFORMS.items()},
                "default_template": annotations.DEFAULT_TEMPLATE,
                "kinds": {"parts": annotations.PARTS, "landmarks": annotations.LANDMARKS, "grades": annotations.GRADES,
                          "animal_measures": annotations.ANIMAL_MEASURES, "orientations": annotations.ORIENTATIONS,
@@ -145,10 +145,12 @@ class App:
             fl = []
             for f in p.data["flights"]:
                 s = p.flight(f["id"]).summary() if f["id"] == want or p.worked_out(f["id"]) else None
-                clips = [{**c, "missing": not p.path(c["path"]).is_file(), "play": self.play_state(p, c)} for c in f["clips"]]
+                clips = [{**c, "missing": not p.path(c["path"]).is_file(), "play": self.play_state(p, c),
+                          **({"thermal": {**c["thermal"], "missing": not p.path(c["thermal"]["path"]).is_file(),
+                                          "play": self.play_state(p, thermal_view(c))}} if c.get("thermal") else {})} for c in f["clips"]]
                 job = self.jobs.get("motion:" + f["id"])
                 fl.append({**f, "clips": clips, "resolved": s, "start_utc": p.rough_start(f), "motion_job": job and {k: job[k] for k in ("progress", "error", "clip") if k in job}})
-            out["project"] = {"name": p.data["name"], "template": p.data["template"], "folder": str(p.folder),
+            out["project"] = {"id": p.data["id"], "name": p.data["name"], "template": p.data["template"], "folder": str(p.folder),
                               "data_root": str(p.root) if p.has_root else None, "root_missing": not p.root.is_dir(), "flights": fl, "ignored": p.data.get("ignored", [])}
         return out
 
@@ -194,6 +196,8 @@ class App:
 
     async def new(self, req):
         """A new project, kept in the projects folder: a name and the data folder are all it needs."""
+        if self.project:
+            raise ProjectError("Close the project open first (Project › Current › Close project), then create the new one.")
         b = await req.json()
         root = Path(str(b.get("data_root") or "")).expanduser()
         if not str(b.get("data_root") or "").strip() or not root.is_absolute():
@@ -281,32 +285,9 @@ class App:
             raise ProjectError("The step must be from 0.1 to 60 seconds.")
 
         def make():
-            f, out = p.flight(fid), io.StringIO()
-            w = csv.writer(out, lineterminator="\n")
-            w.writerow(["utc", "local_time", "utc_sigma_s", "log_utc_sigma_s", "flight", "clip", "video_file", "frame", "media_s", "drone_lat", "drone_lon", "camera_height_m",
-                        "height_source", "camera_heading_true_deg", "camera_pitch_deg", "camera_roll_deg", "cm_per_px_center"])
-            for c in f.rec["clips"]:
-                s = f.sync["clips"][c["id"]]
-                if s["utc0"] is None:
-                    continue
-                fps = c["media"]["fps"][0] / c["media"]["fps"][1]
-                k = math.ceil(s["utc0"] / step)
-                while k * step < s["utc0"] + c["media"]["duration"]:
-                    m = k * step - s["utc0"]
-                    x = f.pose(c, m)
-                    when = datetime.fromtimestamp(round(k * step, 3), timezone.utc)
-                    row = [when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-                           (when + timedelta(hours=f.rec["tz_h"])).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
-                           round(s["sigma_s"], 2), round(f.sync["log"]["sigma_s"], 2) if f.log else "",
-                           f.rec["name"], c["name"], c["path"], int(m * fps + 1e-3), round(m, 3)]
-                    if x["position"]:
-                        row += [f"{x['lat']:.7f}", f"{x['lon']:.7f}", round(x["height"], 2), f.height_source, round(x["heading"], 1),
-                                round(x["pitch"], 1), round(x["roll"], 1), "" if x["cm_per_px"] is None else round(x["cm_per_px"], 3)]
-                    else:
-                        row += [""] * 8
-                    w.writerow(row)
-                    k += 1
-            return f.rec["name"], out.getvalue()
+            from . import export as ex
+            f = p.flight(fid)
+            return f.rec["name"], ex.frame_table(f, step)
         name, text = await self.run(make)
         fn = re.sub(r"[^\w.-]+", "_", f"{branding.SLUG}_{name}_frames") + ".csv"
         return await self._csv(req, fn, text)
@@ -488,8 +469,9 @@ class App:
         return reply(await self.run(f.locate, c, float(b["t"]), b["points"]))
 
     async def anchor(self, req):
-        """The GPS clock filmed in this clip read `reading` at media time `t`."""
+        """The GPS clock filmed in this clip read `reading` at media time `t` (on its thermal video: the clip's clock)."""
         p, f, c = self._clip(req)
+        c = f.clip(c["view_of"]) if c.get("view_of") else c
         b = await req.json()
 
         def set_it():
@@ -508,6 +490,7 @@ class App:
 
     async def unanchor(self, req):
         p, f, c = self._clip(req)
+        c = f.clip(c["view_of"]) if c.get("view_of") else c
         c["anchor"] = None
         await self.run(p.save)
         return await self.changed()
@@ -519,7 +502,7 @@ class App:
         return p, p.flight(fid), p.store(fid)
 
     def _clips(self, f):
-        return {c["id"]: c for c in f.rec["clips"]}
+        return {c["id"]: c for c in f.all_clips()}
 
     def _who(self, b: dict) -> str:
         who = config.settings().get("annotator", "")
@@ -761,7 +744,7 @@ class App:
         return reply(await self.run(go))
 
     async def table_csv(self, req):
-        """steps, follows, behaviors, surfacings, measurements, widths, vessel or all: in UTC and SI units."""
+        """steps, follows, behaviors, measurements, widths, vessel or all: in UTC and SI units."""
         p, f, s = self._flight(req)
         s = s.frozen()                   # what it is now, while editing goes on
         which = req.path.rsplit("/", 1)[-1][:-4]
@@ -778,10 +761,9 @@ class App:
             elif which == "behaviors":
                 w.writerow(metrics.BEHAVIOR_COLUMNS)
                 w.writerows(metrics.behavior_csv(f, behs))
-            elif which in ("follows", "surfacings"):
-                sums = metrics.summaries(f, s, t, rows, behs, animals)
-                w.writerow(metrics.FOLLOW_COLUMNS if which == "follows" else metrics.RUN_COLUMNS)
-                w.writerows(metrics.follow_csv(sums) if which == "follows" else metrics.run_csv(sums))
+            elif which == "follows":
+                w.writerow(metrics.FOLLOW_COLUMNS)
+                w.writerows(metrics.follow_csv(metrics.summaries(f, s, t, rows, behs, animals)))
             elif which == "measurements":
                 worst = t["measure"].get("exclude_grade")
                 pcts = [round(x * 100, 3) for x in annotations.stations(t["measure"]["width_step_pct"])]
@@ -913,8 +895,14 @@ class App:
         b = await req.json() if req.can_read_body else {}
         dest = save_folder(b.get("folder"))
 
+        include = b.get("include")
+        if include is not None and (not isinstance(include, list) or not set(include) <= set(ex.PART_IDS)):
+            raise ProjectError("Choose what to export from the list.")
+        if include is not None and not include:
+            raise ProjectError("Choose something to export.")
+
         def go():
-            out = ex.export(p, f, s, ex.frames_of(p, self.frames), parent=dest)
+            out = ex.export(p, f, s, ex.frames_of(p, self.frames), parent=dest, include=include)
             self.last_export = str(out)
             return {"folder": str(out), "measurements": len(s.measurements), "follows": len(s.follows)}
         got = await self.run(go)
@@ -963,7 +951,7 @@ class App:
                            ("POST", "clip/{id}/still", self.still), ("POST", "flight/{id}/clip", self.clip_start),
                            ("POST", "job/{job}/overlay", self.clip_overlay), ("POST", "job/{job}/go", self.clip_go),
                            ("GET", "job/{job}", self.clip_status), ("DELETE", "job/{job}", self.clip_stop),
-                           *[(m, f"flight/{{id}}/{t}.csv", self.table_csv) for t in ("steps", "follows", "behaviors", "surfacings", "measurements", "widths", "vessel", "all")
+                           *[(m, f"flight/{{id}}/{t}.csv", self.table_csv) for t in ("steps", "follows", "behaviors", "measurements", "widths", "vessel", "all")
                              for m in ("GET", "POST")],
                            ("PUT", "project/template", self.template), ("PUT", "settings", self.set_settings),
                            ("GET", "about", self.about), ("POST", "reveal", self.reveal), ("POST", "cache/clear", self.clear_cache)):

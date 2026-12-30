@@ -32,6 +32,9 @@ app/
                  safely (write_json, read_json, replace) and notices for the page
   instance.py    one Lookdown per computer: a lock file in the settings folder, and the port the running one is on
   diag.py        the crash log, the start-up lines of the log, and Save diagnostics (About)
+  shortcut.py    the double-clickable icon (python -m app --install-shortcut [--if-needed], run by the start files): an app in
+                 Applications and the Desktop (Mac), shortcuts on the Desktop and in the Start menu (Windows), menu and Desktop
+                 entries (Linux), opening the start file in a window. Made on the computer, so it isn't held back as downloaded
   importers/     one module per kind of log or track → plain arrays in SI units (see __init__.py)
   platforms/     one JSON file per drone and camera: lens, sensor, heading reference, how to recognize it
   timesync.py    every clock → UTC, with an uncertainty and a reason
@@ -65,6 +68,8 @@ app/
                  and Shortcuts, Export, About), project (the Project tab, the projects list, Find flights), clipexport (Save frame, marking and exporting a clip),
                  vesselview (the vessel's timeline feeds and lane of fixes), guide (Settings › Guide and About's changelog, from Markdown),
                  dialogs, util (helpers, geometry)
+  web/icon.svg   the icon drawn for small sizes (the browser tab, the name card); web/img/ the full drawing (icon.svg) and the
+                 icon files the shortcut uses: app.icns (Mac), app.ico (Windows, 16 to 256 px), app.png (1024 px)
   web/vendor/    Leaflet, topojson, three.js r147 and the Natural Earth coastline, unchanged
 docs/            USER_GUIDE.md (shown in Settings › Guide, served as GET /api/guide; CHANGELOG.md as GET /api/changelog), DEVELOPERS.md
 tests/           pytest: test_app (media, clocks, projects, server), test_annotations (store, measurements, exports), test_metrics (follows),
@@ -126,6 +131,17 @@ each keep their own idea of the projects and could overwrite each other's annota
 **Save diagnostics…** (About) saves a zip for someone helping: `system.json` (versions, packages, folders), the logs, this
 computer's settings, and the open project's `project.json` with the paths of its folders. No annotations, videos or logs of flights.
 
+## Thermal video
+
+A clip of a thermal drone has a `thermal` record beside its own: an id, name, path, SRT and media of the thermal video
+filmed with it (`project.pair_views` joins `_T` to `_V` when flights are found, leaves `_S` out, and keeps a lone `_T` as a
+clip with `sensor: thermal`). Everywhere else the thermal video is a clip of its own: `Flight.clip(id)` and
+`Project.find_clip(id)` take its id and give `flight.thermal_view(clip)` (`sensor` thermal, `view_of` the clip),
+`Flight.all_clips()` lists both, `Flight.lens` gives it the platform's `thermal` lens, and `Flight.sync["clips"]` has it with
+the clip's clock. So frames, poses, annotations, measurements, exports and clips need nothing of their own. In the page,
+`A.clip` is the clip, `A.vclip` the video shown (`A.ui.view`), `A.openClip(id, t, quiet, exact)` takes either id, and
+`A.goClip` goes to an annotation's own video.
+
 ## Rules the code keeps
 
 - **Only decisions are stored.** Positions, headings and UTC times are always worked out from the logs and the stored decisions, so correcting an offset or a height corrects everything.
@@ -135,6 +151,8 @@ computer's settings, and the open project's `project.json` with the paths of its
 - `toSurface` in `util.js` must give the same answer as `geo.to_surface`, and `util.spline` the same as `measure.spline`.
 - **A measurement says what it measured.** A body condition measurement's view (top: widths; side: heights) and the landmarks its length runs between go with every row it exports. Only a top view from rostrum tip to fluke notch is body length and body condition; converting between lengths is left to analysis elsewhere.
 - **American spelling** in the program, its exports and its documents (behavior, center, gray).
+- **Few words on screen.** A tab says what it must in a line or a label; anything more goes in an `info()` button (util.js) beside the heading or setting, shown on hover or focus and kept open by a click.
+- **Picking only looks.** A record clicked on the timeline or map goes to its frame and its tab (`Annotate.go(it, true, false)`), picked out in its table; opening it to change it is the table's Continue or Edit.
 
 ## Windows
 

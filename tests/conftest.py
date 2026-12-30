@@ -55,11 +55,11 @@ def write_airdata(path, start=T0, seconds=200, step=0.1, feet=True):
     k, u = (0.3048, "feet") if feet else (1.0, "meters")
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [f"time(millisecond),datetime(utc),latitude,longitude,height_above_takeoff({u}),speed({'mph' if feet else 'm/s'}),satellites,isVideo,"
-            " compass_heading(degrees),gimbal_heading(degrees),gimbal_pitch(degrees),gimbal_roll(degrees)"]
+            " compass_heading(degrees),gimbal_heading(degrees),gimbal_pitch(degrees),gimbal_roll(degrees),battery_percent"]
     for i in range(int(seconds / step)):
         s = i * step
         la, lo, h, hd, p = (float(x) for x in fly(s))
-        rows.append(f"{round(s * 1000)},{datetime.fromtimestamp(start + s, timezone.utc):%Y-%m-%d %H:%M:%S},{la},{lo},{h / k},{0},12,1,{hd},{hd},{p},0")
+        rows.append(f"{round(s * 1000)},{datetime.fromtimestamp(start + s, timezone.utc):%Y-%m-%d %H:%M:%S},{la},{lo},{h / k},{0},12,1,{hd},{hd},{p},0,{95 - int(s // 20)}")
     path.write_text("\n".join(rows) + "\n")
     return path
 

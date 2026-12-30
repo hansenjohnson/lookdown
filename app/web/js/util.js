@@ -223,3 +223,28 @@ export function vesselSegments(tr) {
   if (cur.length) out.push(cur);
   return out;
 }
+
+// ------------------------------------------------------------------ info buttons
+let tipEl = null, pinned = null;
+function showTip(btn) {
+  if (!tipEl) { tipEl = h('div', { class: 'info-tip', role: 'tooltip', id: 'info-tip' }); document.body.append(tipEl); }
+  tipEl.replaceChildren(...[btn._tip].flat());
+  tipEl.style.display = 'block';
+  const r = btn.getBoundingClientRect(), w = Math.min(340, innerWidth - 16);
+  tipEl.style.maxWidth = w + 'px';
+  const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+  tipEl.style.left = Math.max(8, Math.min(r.left, innerWidth - tw - 8)) + 'px';
+  tipEl.style.top = (r.bottom + 6 + th > innerHeight ? Math.max(8, r.top - th - 6) : r.bottom + 6) + 'px';
+  btn.setAttribute('aria-describedby', 'info-tip');
+}
+function hideTip(btn) { if (pinned === btn) return; if (tipEl) tipEl.style.display = 'none'; btn?.removeAttribute('aria-describedby'); }
+addEventListener('pointerdown', e => { if (pinned && !e.target.closest?.('.info, .info-tip')) { const b = pinned; pinned = null; hideTip(b); } }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape' && pinned) { const b = pinned; pinned = null; hideTip(b); } });
+/** A small ⓘ button that shows `text` (a string or elements) while hovered or focused; a click keeps it open. */
+export function info(text, label = 'More about this') {
+  const b = h('button', { type: 'button', class: 'info', 'aria-label': label,
+    onmouseenter: () => showTip(b), onmouseleave: () => hideTip(b), onfocus: () => showTip(b), onblur: () => hideTip(b),
+    onclick: e => { e.preventDefault(); e.stopPropagation(); if (pinned === b) { pinned = null; hideTip(b); } else { const old = pinned; pinned = b; if (old) old.removeAttribute('aria-describedby'); showTip(b); } } }, 'i');
+  b._tip = text;
+  return b;
+}

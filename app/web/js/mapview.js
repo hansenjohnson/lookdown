@@ -233,6 +233,10 @@ export class MapView {
   cursor(p) {
     this.d3?.cursor(p);
     this.cur?.remove(); this.cur = null; this.mark = p;
-    if (p) this.cur = L.circleMarker([p.lat, p.lon], { radius: 5, color: '#fff', weight: 2, fillColor: '#c2571a', fillOpacity: 1, interactive: false }).addTo(this.m);
+    if (!p) return;
+    // in a pane of its own, above every marker (the boat, the drone, annotations)
+    if (!this.m.getPane('pointer')) this.m.createPane('pointer').style.zIndex = 640;
+    this.cur = L.marker([p.lat, p.lon], { pane: 'pointer', interactive: false, keyboard: false,
+      icon: L.divIcon({ className: '', iconSize: [14, 14], iconAnchor: [7, 7], html: '<svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="#c2571a" stroke="#fff" stroke-width="2"/></svg>' }) }).addTo(this.m);
   }
 }

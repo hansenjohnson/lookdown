@@ -73,7 +73,7 @@ def read(path: Path) -> dict:
                    "gimbal_heading", "gimbal_pitch"} - set(need)
         if missing:
             raise ValueError("it has no column for " + ", ".join(sorted(missing)))
-        roll, speed, sats = cols.get("gimbal_roll"), cols.get("speed"), cols.get("satellites")
+        roll, speed, sats, battery = cols.get("gimbal_roll"), cols.get("speed"), cols.get("satellites"), cols.get("battery_percent")
         length = LENGTH.get(need["height_above_takeoff"][1])
         if length is None:
             raise ValueError(f"heights are in {need['height_above_takeoff'][1]!r}, which isn't a known unit")
@@ -87,7 +87,8 @@ def read(path: Path) -> dict:
                        float(r[need["gimbal_heading"][0]]), float(r[need["gimbal_pitch"][0]]),
                        float(r[roll[0]] or 0) if roll else 0.0,
                        float(r[speed[0]] or 0) * vel if vel else np.nan,
-                       float(r[sats[0]] or 0) if sats else np.nan]
+                       float(r[sats[0]] or 0) if sats else np.nan,
+                       float(r[battery[0]]) if battery and r[battery[0]].strip() else np.nan]
             except (ValueError, IndexError):
                 skipped += 1
                 continue
@@ -102,7 +103,7 @@ def read(path: Path) -> dict:
     start = clock_start(a[:, 0], a[:, 1])
     step = np.diff(a[:, 0])
     return {"t": start + a[:, 0], "lat": a[:, 2], "lon": a[:, 3], "height": a[:, 4], "heading": a[:, 5] % 360,
-            "pitch": a[:, 6], "roll": a[:, 7], "speed": a[:, 8], "sats": a[:, 9],
+            "pitch": a[:, 6], "roll": a[:, 7], "speed": a[:, 8], "sats": a[:, 9], "battery": a[:, 10],
             "meta": {"format": "AirData CSV", "rate_hz": round(float(1 / np.median(step)), 2), "rows": len(a),
                      "skipped": skipped, "max_gap_s": round(float(step.max()), 2),
                      "local_offset_h": local_offset_from_name(path.name, start)}}

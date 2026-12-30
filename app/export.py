@@ -11,7 +11,7 @@ import io
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
@@ -22,17 +22,17 @@ from .annotations import GRADES, LANDMARKS, stations
 
 README = """{name} export of {flight}
 Made {made} with {app} {version}.
+Chosen to export: {chosen}. Files of the parts not chosen aren't in this folder.
 
 Times are UTC (ISO 8601, Z) unless a column says local. Lengths are meters, areas square meters, volumes cubic meters,
 angles degrees (headings true, clockwise from north). Pixels are of the original video frame, x right and y down from
 its top left corner. east_m and north_m are meters east and north of the point straight below the camera.
 
 follows/
-  follows.csv        one row per follow: time in each state, speeds, behaviors and their rates
+  follows.csv        one row per follow: time above and below water and out of view, speeds, blows and the blow rate
   steps.csv          one row per step of every follow
   step_points.csv    every point marked at every step, in pixels and on the water
   behaviors.csv      every behavior, with the step it belongs to
-  state_runs.csv     runs of steps in one state: surfacings (above water), dives (below), out of view
 vessel.csv           the survey vessel along the flight, every second: its position and uncertainty, the drone's, and the
                      measures between them (distance along the surface, bearings, speed, course over ground)
 measurements/
@@ -45,6 +45,8 @@ measurements/
   images.csv         the pictures, with what other programs ask for: altitude, focal length, pixel size
   images/            <name>.jpg (full resolution, nothing drawn, camera metadata inside), <name>.json (the same details),
                      <name>_annotated.jpg (with the measurement drawn on it)
+all_annotations.csv  steps, behaviors and measurements in one list, in time order
+frames.csv           one row per whole UTC second: time, frame, and the camera's position, height and direction
 settings.json        the settings used: volume and body area index methods and ranges, width spacing, and so on
 
 The survey vessel (when the flight has its track): positions between its GPS fixes are interpolated along a straight line,
@@ -85,46 +87,103 @@ def _f(v, n):
     return "" if v is None else round(v, n)
 
 
-def export(P, F, store, frames, folder: Path | None = None, progress=None, parent: Path | None = None) -> Path:
-    """Write everything for flight F. frames(clip, frame) gives the frame as an RGB array, full size."""
+# What can be chosen to export (Export › Data), in order: id, name, the files it writes.
+PARTS = [("steps", "Follow steps", "follows/steps.csv, follows/step_points.csv"),
+         ("behaviors", "Behaviors", "follows/behaviors.csv"),
+         ("metrics", "Metrics", "follows/follows.csv, measurements/averages.csv, measurements/calibration.csv"),
+         ("measurements", "Measurements", "measurements/measurements.csv, widths.csv, points.csv"),
+         ("images", "Measurement images", "measurements/images/, measurements/images.csv"),
+         ("vessel", "Vessel", "vessel.csv"),
+         ("all", "All annotations", "all_annotations.csv"),
+         ("frames", "Frame table", "frames.csv")]
+PART_IDS = [x[0] for x in PARTS]
+
+FRAME_COLUMNS = ["utc", "local_time", "utc_sigma_s", "log_utc_sigma_s", "flight", "clip", "video_file", "frame", "media_s", "drone_lat", "drone_lon",
+                 "camera_height_m", "height_source", "camera_heading_true_deg", "camera_pitch_deg", "camera_roll_deg", "cm_per_px_center"]
+
+
+def frame_table(F, step: float = 1.0) -> str:
+    """One row per whole UTC second (or every `step` seconds) of each clip: when, and where the camera was, as CSV."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(FRAME_COLUMNS)
+    for c in F.rec["clips"]:
+        s = F.sync["clips"][c["id"]]
+        if s["utc0"] is None:
+            continue
+        fps = c["media"]["fps"][0] / c["media"]["fps"][1]
+        k = math.ceil(s["utc0"] / step)
+        while k * step < s["utc0"] + c["media"]["duration"]:
+            m = k * step - s["utc0"]
+            x = F.pose(c, m)
+            at = datetime.fromtimestamp(round(k * step, 3), timezone.utc)
+            row = [at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", (at + timedelta(hours=F.rec["tz_h"])).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                   round(s["sigma_s"], 2), round(F.sync["log"]["sigma_s"], 2) if F.log else "", F.rec["name"], c["name"], c["path"], int(m * fps + 1e-3), round(m, 3)]
+            if x["position"]:
+                row += [f"{x['lat']:.7f}", f"{x['lon']:.7f}", round(x["height"], 2), F.height_source, round(x["heading"], 1),
+                        round(x["pitch"], 1), round(x["roll"], 1), "" if x["cm_per_px"] is None else round(x["cm_per_px"], 3)]
+            else:
+                row += [""] * 8
+            w.writerow(row)
+            k += 1
+    return out.getvalue()
+
+
+def export(P, F, store, frames, folder: Path | None = None, progress=None, parent: Path | None = None, include=None) -> Path:
+    """Write flight F's analysis: the parts in `include` (ids from PARTS; all of them when None). frames(clip, frame) gives
+    the frame as an RGB array, full size. settings.json and README.txt always."""
+    want = set(PART_IDS if include is None else include)
+    if not want & set(PART_IDS):
+        raise ValueError("Choose something to export.")
     t = P.data["template"]
     animals = {a["id"]: a["label"] for a in store.data["animals"]}
     catalog = {a["id"]: a.get("catalog", "") for a in store.data["animals"]}
     made = datetime.now(timezone.utc)
-    out = folder or (parent or P.folder / "exports") / f"{_safe(F.rec['name'])}_{made.strftime('%Y%m%d-%H%M%S')}"
+    out = folder
+    if out is None:          # a new folder, never one already there (two exports in the same second)
+        base = (parent or P.folder / "exports") / f"{_safe(F.rec['name'])}_{made.strftime('%Y%m%d-%H%M%S')}"
+        out, n = base, 2
+        while out.exists():
+            out, n = base.with_name(f"{base.name}_{n}"), n + 1
     out.mkdir(parents=True, exist_ok=True)
     # ---------------- follows
     rows = metrics.step_rows(F, store, t, animals)
     behs = metrics.behavior_rows(F, store, t, animals)
     sums = metrics.summaries(F, store, t, rows, behs, animals)
-    _w(out / "follows" / "follows.csv", metrics.FOLLOW_COLUMNS, metrics.follow_csv(sums))
-    _w(out / "follows" / "steps.csv", metrics.STEP_COLUMNS, metrics.step_csv(rows))
-    _w(out / "follows" / "step_points.csv", metrics.STEP_POINT_COLUMNS, metrics.step_point_csv(F, store, rows))
-    _w(out / "follows" / "behaviors.csv", metrics.BEHAVIOR_COLUMNS, metrics.behavior_csv(F, behs))
-    _w(out / "follows" / "state_runs.csv", metrics.RUN_COLUMNS, metrics.run_csv(sums))
-    if F.vessel:
+    if "metrics" in want:
+        _w(out / "follows" / "follows.csv", metrics.FOLLOW_COLUMNS, metrics.follow_csv(sums))
+    if "steps" in want:
+        _w(out / "follows" / "steps.csv", metrics.STEP_COLUMNS, metrics.step_csv(rows))
+        _w(out / "follows" / "step_points.csv", metrics.STEP_POINT_COLUMNS, metrics.step_point_csv(F, store, rows))
+    if "behaviors" in want:
+        _w(out / "follows" / "behaviors.csv", metrics.BEHAVIOR_COLUMNS, metrics.behavior_csv(F, behs))
+    if F.vessel and "vessel" in want:
         _w(out / "vessel.csv", vessel.CSV_COLUMNS, vessel.csv_rows(F))
+    if "frames" in want:
+        (out / "frames.csv").write_text(frame_table(F), encoding="utf-8")
     # ---------------- measurements
     items = measure.compute_all(F, store, t)
     summ = measure.summary(items, t, animals)
     pcts = [round(f * 100, 3) for f in stations(t["measure"]["width_step_pct"])]
     head = MEASURE_COLUMNS + [f"width_{p:g}pct_m" for p in pcts]
     mrows, wrows, prows, irows = [], [], [], []
+    pictures = "images" in want
     for i, m in enumerate(items):
         if progress:
             progress(i, len(items))
         name = image_name(m, animals)
-        clean, annotated = name + ".jpg", name + "_annotated.jpg"
-        try:
-            rgb = frames(F.clip(m["clip"]), m["frame"])
-            img = Image.fromarray(rgb)
-            meta = image_meta(F, m, animals)
-            (out / "measurements" / "images").mkdir(parents=True, exist_ok=True)
-            save_jpeg(img, out / "measurements" / "images" / clean, meta)
-            (out / "measurements" / "images" / (name + ".json")).write_text(json.dumps(meta, indent=2), encoding="utf-8")
-            draw_measurement(img.copy(), m, t, animals).save(out / "measurements" / "images" / annotated, "JPEG", quality=90)
-        except Exception as e:      # a missing video: the numbers are still worth having
-            clean = annotated = f"(not made: {e})"
+        clean, annotated = (name + ".jpg", name + "_annotated.jpg") if pictures else ("", "")
+        if pictures:
+            try:
+                rgb = frames(F.clip(m["clip"]), m["frame"])
+                img = Image.fromarray(rgb)
+                meta = image_meta(F, m, animals)
+                (out / "measurements" / "images").mkdir(parents=True, exist_ok=True)
+                save_jpeg(img, out / "measurements" / "images" / clean, meta)
+                (out / "measurements" / "images" / (name + ".json")).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                draw_measurement(img.copy(), m, t, animals).save(out / "measurements" / "images" / annotated, "JPEG", quality=90)
+            except Exception as e:      # a missing video: the numbers are still worth having
+                clean = annotated = f"(not made: {e})"
         mrows.append(measure_row(F, m, t, animals, catalog, clean, annotated, summ["exclude_grade"], pcts))
         for w in m.get("widths_m") or []:
             wrows.append(width_row(m, w, animals))
@@ -135,20 +194,26 @@ def export(P, F, store, frames, folder: Path | None = None, progress=None, paren
         irows.append([clean, annotated, m["id"], when(m["utc"]), _f(c.get("altitude_m"), 3), c["focal_length_mm"], c["pixel_size_mm"],
                       c["image_width_px"], c["image_height_px"], _f(c.get("lat"), 8), _f(c.get("lon"), 8), _f(c.get("heading_deg"), 2),
                       _f(c.get("pitch_deg"), 2), _f(c.get("roll_deg"), 2), c["height_source"]])
-    _w(out / "measurements" / "measurements.csv", head, mrows)
-    _w(out / "measurements" / "widths.csv", WIDTH_COLUMNS, wrows)
-    _w(out / "measurements" / "points.csv", POINT_COLUMNS, prows)
-    _w(out / "measurements" / "images.csv", IMAGE_COLUMNS, irows)
-    _w(out / "measurements" / "averages.csv", AVERAGE_COLUMNS + [f"width_{p:g}pct_mean_m" for p in pcts], average_rows(summ, pcts))
-    _w(out / "measurements" / "calibration.csv", ["object", "known_m", "n", "length_mean_m", "length_sd_m", "error_mean_pct", "error_sd_pct"],
-       [[c["name"], _f(c["known_m"], 4), c["length_m"]["n"], c["length_m"]["mean"], c["length_m"]["sd"], c["error_pct"]["mean"],
-         c["error_pct"]["sd"]] for c in summ["calibration"]])
+    if "measurements" in want:
+        _w(out / "measurements" / "measurements.csv", head, mrows)
+        _w(out / "measurements" / "widths.csv", WIDTH_COLUMNS, wrows)
+        _w(out / "measurements" / "points.csv", POINT_COLUMNS, prows)
+    if pictures:
+        _w(out / "measurements" / "images.csv", IMAGE_COLUMNS, irows)
+    if "metrics" in want:
+        _w(out / "measurements" / "averages.csv", AVERAGE_COLUMNS + [f"width_{p:g}pct_mean_m" for p in pcts], average_rows(summ, pcts))
+        _w(out / "measurements" / "calibration.csv", ["object", "known_m", "n", "length_mean_m", "length_sd_m", "error_mean_pct", "error_sd_pct"],
+           [[c["name"], _f(c["known_m"], 4), c["length_m"]["n"], c["length_m"]["mean"], c["length_m"]["sd"], c["error_pct"]["mean"],
+             c["error_pct"]["sd"]] for c in summ["calibration"]])
+    if "all" in want:
+        _w(out / "all_annotations.csv", metrics.LOG_COLUMNS, metrics.log_rows(F, rows, behs, items, animals, t))
     (out / "settings.json").write_text(json.dumps({"app": branding.NAME, "version": __version__, "made_utc": made.isoformat(),
                                                    "flight": F.rec["name"], "platform": F.profile.get("name"), "tz_h": F.rec["tz_h"],
                                                    "measure": t["measure"], "follow": t["follow"],
                                                    "speed_window_s": metrics.SPEED_WINDOW_S}, indent=2), encoding="utf-8")
     (out / "README.txt").write_text(README.format(name=branding.NAME, flight=F.rec["name"], made=made.strftime("%Y-%m-%d %H:%M UTC"),
-                                                  app=branding.NAME, version=__version__, worst=summ["exclude_grade"] or "–"), encoding="utf-8")
+                                                  app=branding.NAME, version=__version__, worst=summ["exclude_grade"] or "–",
+                                                  chosen=", ".join(n for i, n, _ in PARTS if i in want)), encoding="utf-8")
     return out
 
 

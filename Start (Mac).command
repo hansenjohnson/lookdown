@@ -28,4 +28,6 @@ if ! cmp -s requirements.lock .venv/requirements.installed; then
   else echo "Couldn't install the Python packages. Check the internet connection and open this file again."
     [ -f .venv/requirements.installed ] || { read -r; exit 1; }; fi
 fi
+# a double-clickable icon (Applications and the Desktop), made the first time and again if this folder moves
+.venv/bin/python -m app --install-shortcut --if-needed
 .venv/bin/python -m app "$@" || read -r

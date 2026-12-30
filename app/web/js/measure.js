@@ -571,7 +571,7 @@ export class Measures {
       mine.length ? h('div', { class: 'tablewrap', 'data-keep': 'meas-list-' + which, style: 'max-height:320px' }, h('table', { class: 'marks' },
         h('tr', {}, [cal ? 'Object' : 'Animal', 'Time', ...(cal ? [] : ['Orientation']), cal ? 'Length' : 'Progress', ''].map(x => h('th', {}, x))),
         mine.map(x => h('tr', {
-          class: (x.id === this.sel ? 'sel ' : '') + (here.has(x.id) ? 'cur' : ''), style: 'cursor:pointer', title: here.has(x.id) ? 'On this frame' : 'Go to its frame',
+          class: (x.id === this.sel ? 'sel ' : '') + (here.has(x.id) ? 'cur ' : '') + (this.ann.focus === 'm:' + x.id ? 'picked' : ''), style: 'cursor:pointer', title: here.has(x.id) ? 'On this frame' : 'Go to its frame',
           onclick: () => this.ann.go({ meas: x }, false, false) },
           h('td', {}, cal ? [glyphEl('target', 4, this.color(x)), this.title(x)] : who(x)), h('td', { class: 'mono' }, fmt.time(x.utc, 0)), cal ? null : this.shapeCell(x), h('td', {}, this.value(x)),
           h('td', { class: 'acts' }, h('button', { title: 'Open it to change it', onclick: e => { e.stopPropagation(); this.ann.go({ meas: x }, false, false); this.select(x.id); } }, 'Edit'),

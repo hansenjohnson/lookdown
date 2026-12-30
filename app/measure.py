@@ -338,7 +338,7 @@ def camera_info(F, clip, p) -> dict:
 
 def compute_all(F, store, template: dict) -> list:
     poses: dict = {}
-    clips = {c["id"] for c in F.rec["clips"]}
+    clips = {c["id"] for c in F.all_clips()}
     got = [compute(F, m, template, poses) for m in store.measurements if m["clip"] in clips]
     got.sort(key=lambda x: (x["utc"] is None, x["utc"] or 0, x["created"]))
     return got

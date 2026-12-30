@@ -203,7 +203,11 @@ def test_server(tmp_path, data):
             home = tmp_path / "settings" / "projects" / "My_ test"
             assert s == 200 and (home / "project.json").is_file() and r["project"]["folder"] == str(home)
             assert str(data) not in (home / "project.json").read_text()                       # the data folder is this computer's
+            s, err = await post("project/new", {"name": "Other", "data_root": str(data)})
+            assert s == 400 and "Close the project" in err["error"]                          # only with no project open
+            await post("project/close", {})
             assert (await post("project/new", {"name": "my: TEST", "data_root": str(data)}))[0] == 400    # names are different
+            s, r = await post("project/open", {"folder": str(home)})
             assert r["projects"][0]["name"] == "My: test" and not r["projects"][0]["elsewhere"]
             assert (await post("log", {"message": "TypeError: x is undefined", "stack": "at f (app.js:1:2)"}))[0] == 200     # errors in the page
             _, found = await post("scan", {})
@@ -442,4 +446,82 @@ def test_diagnostics_and_copies_for_reading(tmp_path, data):
             assert not [n for n in names if "annotations/" in n or n.endswith((".MP4", ".mp4"))]
             info = json.loads(zipfile.ZipFile(r["path"]).read("system.json"))
             assert info["packages"]["aiohttp"] and info["version"]
+    asyncio.run(go())
+
+
+def test_thermal_videos_go_with_their_clips(tmp_path, make_video):
+    """A Mavic 3TA films its wide (_V) and thermal (_T) cameras together, and a split screen of both (_S): the thermal
+    video joins the clip as its `thermal` (its own id, size and lens, the clip's clock), and the split screen is left out.
+    A card copied whole is named by the folders above DCIM."""
+    from app.flight import PLATFORMS
+    from app.project import pair_views
+    root = tmp_path / "data"
+    d = root / "2026-08-13-NEA-DR" / "1T" / "DCIM" / "DJI_202608131312_001"
+    for s, size in (("V", (384, 216)), ("T", (320, 256)), ("S", (192, 108))):
+        make_video(d / f"DJI_20260813132003_0005_{s}.MP4", n=60, size=size)
+        write_srt(d / f"DJI_20260813132003_0005_{s}.SRT", T0, seconds=2)
+    make_video(d / "DJI_20260813133138_0009_T.MP4", n=30, size=(320, 256))        # a thermal video filmed alone
+    write_airdata(root / "logs" / "Aug-13.csv")
+    (d.parent.parent / "MISC").mkdir()
+    p = Project.create(tmp_path / "proj", "P", root)
+    got = p.scan()
+    [f] = got["flights"]
+    assert f["name"] == "2026-08-13-NEA-DR 1T"
+    names = {c["name"]: c for c in f["clips"]}
+    assert set(names) == {"DJI_20260813132003_0005_V", "DJI_20260813133138_0009_T"}
+    assert names["DJI_20260813132003_0005_V"]["thermal"]["name"] == "DJI_20260813132003_0005_T"
+    assert names["DJI_20260813133138_0009_T"]["sensor"] == "thermal"
+    assert "M3TA" in PLATFORMS["dji_mavic3ta"]["match"]["encoder"][0] and PLATFORMS["dji_mavic3ta"]["thermal"]["focal_mm"] > 0
+    f["platform"] = "dji_mavic3ta"
+    p.add_flights([f])
+    rec = p.data["flights"][0]
+    clip = next(c for c in rec["clips"] if c.get("thermal"))
+    F = p.flight(rec["id"])
+    th = F.clip(clip["thermal"]["id"])
+    assert th["sensor"] == "thermal" and th["view_of"] == clip["id"] and th["media"]["width"] == 320
+    assert F.sync["clips"][th["id"]]["utc0"] == F.sync["clips"][clip["id"]]["utc0"]           # the clip's clock
+    assert F.lens(th)["focal_mm"] == PLATFORMS["dji_mavic3ta"]["thermal"]["focal_mm"] != F.lens(clip)["focal_mm"]
+    assert abs(F.camera(th).f - 320 * 9.09 / 5.12) < 0.5
+    assert p.find_clip(th["id"])[1]["path"].endswith("_T.MP4")
+    assert len(F.all_clips()) == 3
+    # nothing new is offered again, and pairing alone leaves other names as they are
+    assert p.scan()["flights"] == []
+    assert pair_views([{"name": "DJI_0478"}, {"name": "x_S"}]) == [{"name": "DJI_0478"}, {"name": "x_S"}]
+
+
+def test_annotating_a_thermal_video(tmp_path, make_video):
+    """A measurement or follow step made on the thermal video names it, and is placed with the thermal camera's lens."""
+    root = tmp_path / "data"
+    d = root / "2026-08-14" / "1T" / "DCIM" / "DJI_202608142041_001"
+    make_video(d / "DJI_20260814204150_0001_V.MP4", n=60, size=(384, 216), created="2026-08-14T20:42:30.000000Z")
+    make_video(d / "DJI_20260814204150_0001_T.MP4", n=60, size=(320, 256), created="2026-08-14T20:42:30.000000Z")
+    write_airdata(root / "logs" / "log.csv")
+    p = Project.create(tmp_path / "proj", "P", root)
+    [f] = p.scan()["flights"]
+    f["platform"] = "dji_mavic3ta"
+    p.add_flights([f])
+    rec = p.data["flights"][0]
+    tid = rec["clips"][0]["thermal"]["id"]
+
+    async def go():
+        app = App(); app.project = p
+        async with TestClient(TestServer(app.build())) as c:
+            await c.put("/api/settings", json={"annotator": "HJ"})
+            r = await c.post(f"/api/flight/{rec['id']}/measurements", json={"kind": "calibration", "type": "rod", "clip": tid, "frame": 30, "media_s": 1.0,
+                                                                           "pts": [[100, 128], [220, 128]]})
+            assert r.status == 200, await r.text()
+            m = (await r.json())["measurements"][0]
+            assert m["clip"] == tid and m["length_m"], m
+            # the same span of pixels measures as the two lenses say (their focal lengths in pixels), not the same
+            F = p.flight(rec["id"])
+            wc, tc = F.clip(rec["clips"][0]["id"]), F.clip(tid)
+            wide = F.locate(wc, 1.0, [[100, 108], [220, 108]])
+            w_len = ((wide[0]["east"] - wide[1]["east"]) ** 2 + (wide[0]["north"] - wide[1]["north"]) ** 2) ** 0.5
+            assert abs(m["length_m"] / w_len - F.camera(wc).f / F.camera(tc).f) < 0.05
+            r = await c.get(f"/api/clip/{tid}/frame.jpg?t=1.0")
+            assert r.status == 200 and Image.open(io.BytesIO(await r.read())).size == (320, 256)
+            assert (await c.get(f"/api/clip/{tid}/pose?t=1.0")).status == 200
+            st = await (await c.get("/api/state")).json()
+            th = st["project"]["flights"][0]["clips"][0]["thermal"]
+            assert th["play"]["ready"] and th["missing"] is False
     asyncio.run(go())

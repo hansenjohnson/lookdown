@@ -19,6 +19,7 @@ const FAR = 3;              // a ray that misses the water is drawn this many ca
 /** What can be shown, each on its own. */
 export const LAYERS_3D = [['track', 'Flight path'], ['drops', 'Altitude lines'], ['ends', 'Start and end'], ['view', 'Camera view'],
   ['marks', 'Annotations'], ['vessel', 'Vessel'], ['grid', 'Grid'], ['coast', 'Coastline']];
+const BOAT = { length: 15, beam: 5, hull: 2, height: 5 };          // the survey vessel in 3D, meters: hull above the water, and to the cabin's top
 const PX = { mark: 7, arrow: 30, blow: 32, other: 9, drone: 18, cursor: 6, end: 11, vessel: 26 };       // sizes on screen, in pixels, at any zoom
 
 export class Map3D {
@@ -142,7 +143,8 @@ export class Map3D {
         if (![this.cam.position.x, this.cam.position.y, this.cam.position.z].every(Number.isFinite)) throw new Error('the view lost its place');
         // marks keep their size on screen at any zoom
         const H = this.el.clientHeight || 400, k = 2 * Math.tan(this.cam.fov * Math.PI / 360) / H, w = new THREE.Vector3();
-        for (const [obj, px] of this.sized) { obj.getWorldPosition(w); obj.scale.setScalar(Math.max(1e-3, px * k * w.distanceTo(this.cam.position))); }
+        // (an object with a size of its own, `real` meters across, is drawn at that size, and never smaller than px on screen)
+        for (const [obj, px, real] of this.sized) { obj.getWorldPosition(w); const s = px * k * w.distanceTo(this.cam.position); obj.scale.setScalar(real ? Math.max(1, s / real) : Math.max(1e-3, s)); }
         this.R.render(this.S, this.cam);
         const gl = this.R.getContext();
         if (gl.isContextLost()) throw new Error('WebGL context lost');
@@ -329,12 +331,26 @@ export class Map3D {
     this.clear(this.G.boat);
     const p = vesselAt(this.s?.vessel?.track, u);
     if (p && this.layers.vessel !== false) {
-      const sh = new THREE.Shape(); sh.moveTo(0, 0.5); sh.bezierCurveTo(0.2, 0.3, 0.24, 0.1, 0.23, -0.5); sh.lineTo(-0.23, -0.5); sh.bezierCurveTo(-0.24, 0.1, -0.2, 0.3, 0, 0.5);
-      const boat = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: C.vessel, side: THREE.DoubleSide }));
-      boat.rotation.z = -(p.course || 0) * Math.PI / 180; boat.position.copy(this.v(p.lat, p.lon, 0.4));
+      const boat = this.boatModel();
+      boat.rotation.z = -(p.course || 0) * Math.PI / 180; boat.position.copy(this.v(p.lat, p.lon, 0));
       this.keep(boat, PX.vessel, this.G.boat, null, 'Survey vessel');
+      this.sized.at(-1)[2] = BOAT.length;          // its own size, at least PX.vessel long on screen
     }
     this.render();
+  }
+  /** A survey vessel at its own size (BOAT, in meters): a hull with a pointed bow (+y), and a cabin on deck. */
+  boatModel() {
+    const { length: L, beam: B, hull: F, height: T } = BOAT, x = B / 2, y = L / 2;
+    const deck = new THREE.Shape();
+    deck.moveTo(0, y); deck.bezierCurveTo(x * 0.55, y * 0.8, x, y * 0.35, x, y * 0.05); deck.lineTo(x * 0.92, -y); deck.lineTo(-x * 0.92, -y);
+    deck.lineTo(-x, y * 0.05); deck.bezierCurveTo(-x, y * 0.35, -x * 0.55, y * 0.8, 0, y);
+    const hull = new THREE.Mesh(new THREE.ExtrudeGeometry(deck, { depth: F, bevelEnabled: false }), new THREE.MeshLambertMaterial({ color: C.vessel }));
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(B * 0.7, L * 0.4, T - F), new THREE.MeshLambertMaterial({ color: 0xf4f6f8 }));
+    cabin.position.set(0, -L * 0.08, F + (T - F) / 2);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(B * 0.72, L * 0.06, (T - F) * 0.35), new THREE.MeshLambertMaterial({ color: 0x2c3e50 }));
+    bridge.position.set(0, -L * 0.08 + L * 0.2, F + (T - F) * 0.72);
+    const g = new THREE.Group(); g.add(hull, cabin, bridge);
+    return g;
   }
   /** The camera's view: rays from the drone through the corners of the frame, and the part of the frame that reaches the water. */
   view(pose, p) {
@@ -358,7 +374,10 @@ export class Map3D {
   cursor(spot) {
     this.mark = spot; if (!this.o) return;
     if (this.curMesh) { this.G.drone.remove(this.curMesh); this.sized = this.sized.filter(([o]) => o !== this.curMesh); this.curMesh = null; }
-    if (spot) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 8), new THREE.MeshBasicMaterial({ color: C.cursor })); m.position.copy(this.v(spot.lat, spot.lon, 0.3)); this.curMesh = this.keep(m, PX.cursor, this.G.drone); }
+    if (spot) {          // drawn last and through everything, so nothing (the boat, say) hides it
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 8), new THREE.MeshBasicMaterial({ color: C.cursor, depthTest: false }));
+      m.renderOrder = 999; m.position.copy(this.v(spot.lat, spot.lon, 0.3)); this.curMesh = this.keep(m, PX.cursor, this.G.drone);
+    }
     this.render();
   }
 

@@ -74,14 +74,10 @@ def test_follow_metrics(tmp_path, make_video):
             I = S["steps"]
             assert I["above"] == 5 and I["below"] == 5 and I["out"] == 1 and I["position"] == 9 and I["parts"]["rostrum"] == 1 and I["others"] == 1
             assert S["time_above_s"] == 5.0 and S["time_in_view_s"] == 10.0 and S["above_fraction"] == 0.5
-            beh = {x["name"]: x for x in S["behaviors"]}
-            assert beh["Blow"]["n"] == 3 and beh["Blow"]["per_min"] == pytest.approx(3 / (S["duration_s"] / 60), rel=1e-3)
-            assert beh["Blow"]["per_min_in_view"] == pytest.approx(3 / (10 / 60), rel=1e-3) and beh["Roll"]["n"] == 1 and beh["Flukes out"]["n"] == 0
-            sf, dv = S["surfacings"], S["dives"]
-            assert [(x["k0"], x["k1"]) for x in sf] == [(1, 2), (4, 6)] and not sf[0]["incomplete"] and not sf[1]["incomplete"]
-            assert sf[1]["behaviors"] == {"Blow": 1, "Mouth open": 1}
-            assert [(x["k0"], x["k1"], x["incomplete"]) for x in dv] == [(0, 0, True), (3, 3, False), (7, 7, True), (9, 10, True)]
-            for which, col in (("steps", "position_part"), ("follows", "behaviors"), ("surfacings", "state"), ("behaviors", "behavior"), ("all", "record")):
+            # the blow rate, the only behavior rate (the other behaviors are in behaviors.csv); times above and below water
+            assert S["blows"]["n"] == 3 and S["blows"]["per_min"] == pytest.approx(3 / (S["duration_s"] / 60), rel=1e-3)
+            assert S["blows"]["per_min_in_view"] == pytest.approx(3 / (10 / 60), rel=1e-3) and S["time_below_s"] == 5.0 and S["time_out_s"] == 1.0
+            for which, col in (("steps", "position_part"), ("follows", "blows_per_min"), ("behaviors", "behavior"), ("all", "record")):
                 s, text = await call("GET", f"flight/{fid}/{which}.csv")
                 rows_ = list(csv.DictReader(io.StringIO(text)))
                 assert s == 200 and col in rows_[0]

@@ -1,0 +1,10 @@
+{
+  "name": "DJI Mavic 3TA (wide and thermal)",
+  "match": {"encoder": ["DJI M3TA"], "srt": true},
+  "camera": {"focal_mm": 4.44, "sensor_width_mm": 6.4, "used_width": 1.0, "dist": [0, 0, 0, 0, 0]},
+  "camera_note": "The wide camera, from DJI's published specifications: a 1/2-inch 48 MP sensor (8000 pixels of 0.8 µm across, 6.4 mm), 84° diagonal field of view, 24 mm equivalent focal length (4.44 mm). 4K video taken as reading the sensor's whole width. Not checked against a calibration object yet; lens distortion not calibrated.",
+  "thermal": {"focal_mm": 9.09, "sensor_width_mm": 5.12, "used_width": 1.0, "dist": [0, 0, 0, 0, 0]},
+  "thermal_note": "The thermal camera, from DJI's published specifications for the 3TA: 640 × 512 pixels of 8 µm (5.12 mm across), 60 mm equivalent focal length and 0.88 mrad per pixel (9.09 mm). Not checked against a calibration object yet.",
+  "heading_ref": "magnetic",
+  "heading_note": "Taken as magnetic, as for the Mavic 3; not yet checked for this drone. Setup › Camera compares it with the GPS track on every flight."
+}

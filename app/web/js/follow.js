@@ -2,7 +2,7 @@
 // At each step, in any order and all optional: the state (carried on from the step before), body parts that can be
 // seen, a heading line down the midline (head end first), behaviors at their own frame, and a note. Each change is
 // saved at once; anything not marked wasn't seen. Enter goes on to the next step.
-import { h, api, busy, toast, num, worldToPixel, fmt, unitOf } from './util.js';
+import { h, api, busy, toast, num, worldToPixel, fmt, unitOf, info } from './util.js';
 import { drawGlyph, glyphEl } from './glyphs.js';
 
 /** One color per animal, for plots, lanes and the map. */
@@ -39,10 +39,11 @@ export class Follows {
     const here = this.ann.here();
     if (!here) { if (this.v.playing) await this.v.pause(); return toast('Pause on the frame where the animal comes into view.'); }
     const animal = await this.ann.animalId();
-    await this.ann.call(`flight/${this.fid}/follows`, { animal, start: here, interval_s: this.A.ui.follow_step_s || 1 });
+    await this.ann.call(`flight/${this.fid}/follows`, { animal, start: here, interval_s: this.A.ui.step_s || 1 });
     const b = this.list.at(-1);
     toast(`Follow ${b.label} started. Set the state (A Z V), mark what can be seen, then Enter.`);
     this.open(b.id, 0);
+    this.A.closeIn?.();          // once, at the start: the timeline to 15 s either side, the map close on the drone, following it
   }
   open(id, k = null) {
     const b = this.follow(id); if (!b) return;
@@ -64,10 +65,18 @@ export class Follows {
     this.draft = r ? { state: r.state, points: { ...r.points_px }, others: { ...r.others_px }, heading: r.heading_px, note: r.note, saved: true }
       : { state: prev?.state || 'above', points: {}, others: {}, heading: null, note: '', saved: false };
     this.suggest = [];
-    if (r) { r.clip === this.A.cid ? this.v.seek(r.media_s + 0.0002) : this.A.openClip(r.clip, r.media_s + 0.0002); }
+    if (r) { this.A.goClip(r.clip, r.media_s + 0.0002); }
     else { const u = this.utcOf(k); if (u != null) this.A.goUTC(u + 0.0005); }
     if (this.proposers.length) api(`flight/${this.fid}/follows/${b.id}/propose?k=${k}`).then(s => { if (this.k === k && this.active === b.id) { this.suggest = s; this.v.draw(); } }).catch(() => {});
     this.ann.renderSide(); this.v.draw(); this.ann.markTable();
+  }
+  /** Back to the open step's frame, after moving elsewhere on the timeline or map, keeping what is marked but not saved. */
+  backToStep() {
+    if (!this.active) return;
+    const r = this.row(this.k);
+    if (r) this.A.goClip(r.clip, r.media_s + 0.0002);
+    else { const u = this.utcOf(this.k); if (u != null) this.A.goUTC(u + 0.0005); }
+    this.v.draw();
   }
   /** Enter: save the step as it stands (its state at least: nothing else marked means nothing else seen), then on. */
   next() {
@@ -174,6 +183,7 @@ export class Follows {
     const b = this.T.behaviors.find(x => x.key && x.key === k);
     if (b) { busy(null, () => this.behave(b)); return true; }
     if (k === 'n') { setTimeout(() => document.getElementById('step-note')?.focus(), 30); return true; }
+    if (k === 'g') { this.backToStep(); return true; }
     if (k === 'enter') { this.next(); return true; }
     if (k === 'backspace') { this.prev(); return true; }
     // page through the steps without saving anything: ] or Page Down forward, [ or Page Up back (Shift: 10 steps)
@@ -296,7 +306,7 @@ export class Follows {
     const ks = [...new Set([...rows.map(r => r.k), ...behs.map(x => x.step).filter(k => k != null)])].sort((a, c) => a - c), here = this.stepHere(b);
     const look = (r, k, utc) => {
       this.ann.focus = `iv:${b.id}:${k}`;
-      if (r?.clip) { r.clip === this.A.cid ? this.v.seek(r.media_s + 0.0002) : this.A.openClip(r.clip, r.media_s + 0.0002); }
+      if (r?.clip) { this.A.goClip(r.clip, r.media_s + 0.0002); }
       else if (utc != null) this.A.goUTC(utc + 0.0005);
       this.v.draw();
     };
@@ -309,7 +319,8 @@ export class Follows {
           const r = rows.find(x => x.k === k), bs = behs.filter(x => x.step === k), utc = r?.utc ?? (b.grid0_utc == null ? null : b.grid0_utc + k * b.interval_s);
           const st = r && STATES[r.state], why = r ? [r.flags.join(', '), r.note].filter(Boolean).join(' · ') : '';
           const marked = r ? [...Object.keys(r.points_px).map(p => this.part(p).name.split(' ')[0]), ...Object.keys(r.others_px)].join(', ') : '';
-          return h('tr', { 'data-k': String(k), class: k === here ? 'cur' : null, style: 'cursor:pointer', title: 'Go to this step', onclick: () => look(r, k, utc) },
+          const picked = this.ann.focus === `iv:${b.id}:${k}` || bs.some(x => this.ann.focus === 'b:' + x.id);
+          return h('tr', { 'data-k': String(k), class: [k === here ? 'cur' : '', picked ? 'picked' : ''].join(' ').trim() || null, style: 'cursor:pointer', title: 'Go to this step', onclick: () => look(r, k, utc) },
             h('td', {}, h('b', {}, String(k + 1)), h('div', { class: 'mono muted' }, utc == null ? '' : fmt.time(utc, 0))),
             h('td', { title: st ? st[0] : 'Not marked yet' }, st ? [glyphEl('square', 4, st[2]), st[0].split(' ')[0]] : h('span', { class: 'muted' }, '–')),
             h('td', {}, marked || (r ? '–' : '')),
@@ -330,10 +341,9 @@ export class Follows {
       return [...head, h('div', { class: 'box bout' },
         h('b', {}, 'New follow'),
         this.ann.animalPicker(),
-        h('div', { class: 'row' }, h('select', { 'aria-label': 'Step', title: 'Time between steps', onchange: e => { A.ui.follow_step_s = +e.target.value; A.saveUI(); } },
-            [0.5, 1, 2, 5].map(s => h('option', { value: String(s), selected: s === (A.ui.follow_step_s || 1) }, `steps every ${s} s`))),
-          h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: e => busy(e.target, () => this.start()) }, 'Start follow here')),
-        h('p', { class: 'muted' }, 'A follow is while the drone has the animal in view: the time its behaviors are counted over. Start it on the frame where the animal comes into view; then go through it one step at a time.')),
+        h('div', { class: 'row' }, h('span', { class: 'grow muted' }, `Steps every ${A.ui.step_s || 1} s`, info([h('p', {}, 'A follow is while the drone has the animal in view: the time its behaviors are counted over. Start it on the frame where the animal comes into view; then go through it one step at a time.'),
+            h('p', {}, 'The time between steps is the step in Settings › General.')])),
+          h('button', { class: 'primary', onclick: e => busy(e.target, () => this.start()) }, 'Start follow here'))),
         this.listing()];
     }
     const d = this.draft || { points: {}, others: {}, heading: null }, n = this.count(b), r = this.row(this.k);
@@ -353,6 +363,7 @@ export class Follows {
     const reassign = aid => busy(null, async () => { if (aid !== b.animal) { await this.ann.call(`flight/${this.fid}/follows/${b.id}`, { animal: aid }, 'PATCH'); toast(`Follow ${this.label(b.id)} is now of animal ${this.ann.label(aid)}.`); } });
     return [...head, h('div', { class: 'box bout on' },
       h('div', { class: 'row' }, h('b', { class: 'grow' }, `Follow ${b.label}: step ${this.k + 1}${n ? ` of ${n}` : ''}`),
+        h('button', { title: 'Back to this step’s frame, after looking elsewhere (G). What is marked stays as it is.', onclick: () => this.backToStep() }, '⌖ Step'),
         h('button', { title: 'Back one step without saving ([ or Page Up)', onclick: () => this.go(this.k - 1) }, '◀'), h('button', { title: 'On one step without saving (] or Page Down)', onclick: () => this.go(this.k + 1) }, '▶'), h('button', { class: 'primary', title: 'Save and go to the next step (Enter)', onclick: () => this.next() }, 'Next')),
       h('p', { class: 'muted', id: 'follow-when' }, this.when()),
       this.ann.animalPicker(b.animal, reassign),

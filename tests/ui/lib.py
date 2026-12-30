@@ -30,7 +30,10 @@ SAVED = WORK / "saved"
 SUBSET = ["2026-08-14-NEA-DR/1B/DJI_0478.MP4", "2026-08-14-NEA-DR/1B/DJI_0478.SRT", "2026-08-14-NEA-DR/1B/DJI_0478.LRF",
           "2026-07-04-NEA-DR/1P/DJI_0454.MOV", "2026-07-04-NEA-DR/1P/DJI_0455.MOV",
           "flight_records/Aug-14th-2026-05-42PM-Flight-Airdata.csv", "flight_records/Jul-4th-2026-08-50AM-Flight-Airdata.csv",
-          "lidar/2026-07-04/LOG_0000.CSV", "effort/2026-08-14-CWI-NEA.csv", "effort/2026-07-04-CWI-NEA.csv"]
+          "lidar/2026-07-04/LOG_0000.CSV", "effort/2026-08-14-CWI-NEA.csv", "effort/2026-07-04-CWI-NEA.csv",
+          # flight 1T, a Mavic 3TA: one recording's wide (_V), thermal (_T) and split-screen (_S) videos, their log and vessel track
+          *[f"2026-08-13-NEA-DR/1T/DCIM/DJI_202608131312_001/DJI_20260813132003_0005_{s}.{x}" for s in "VTS" for x in ("MP4", "SRT")],
+          "flight_records/Aug-13th-2026-02-14PM-Flight-Airdata.csv", "effort/2026-08-13-CWI-NEA.csv"]
 FAILS: list[str] = []
 
 
@@ -190,7 +193,14 @@ class Page:
                       f"body:JSON.stringify({{folder:{json.dumps(str(WORK / 'settings' / 'projects' / 'Test'))}}})}})")
         await self.pg.reload()
         await self.wait(3000)
-        await self.pg.locator("[aria-label=Flight]").select_option(label=flight)
+        await self.flight(flight)
+
+    async def flight(self, name):
+        """Open a flight from Project › Current (the only place flights are chosen)."""
+        if await self.js("__app.flight?.name") == name:
+            return
+        await self.top("Project"); await self.wait(300); await self.sub("Current"); await self.wait(300)
+        await self.pg.click(f'table.flights tr:has-text("{name}")')
         await self.wait(3000)
 
 

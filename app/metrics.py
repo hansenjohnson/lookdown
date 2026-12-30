@@ -15,9 +15,9 @@ Definitions
                   either side that marked the same part, at least SPEED_WINDOW_S / 2 apart
   turning rate    from headings one step apart
   behavior        at its own frame; it belongs to the step whose grid moment is nearest (within half a step)
-  rates           per minute of follow, and per minute in view (steps above or below water)
-  surfacing       a run of steps above water; a dive, a run below water. Incomplete when it touches the follow's
-                  start or end or a step out of view, or a step wasn't marked
+  times           time above and below water and out of view: the steps in each state, times the step. A follow's steps
+                  are too far apart to time each surfacing or dive, so only these totals are given
+  blow rate       blows per minute of follow, and per minute in view (steps above or below water)
 """
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def follow_times(F, store, animals) -> list:
     labels = follow_labels(store, animals)
     out = []
     for b in store.follows:
-        start = _utc(F, b["start"]) if any(c["id"] == b["start"]["clip"] for c in F.rec["clips"]) else None
+        start = _utc(F, b["start"]) if any(c["id"] == b["start"]["clip"] for c in F.all_clips()) else None
         e = b.get("end")
         out.append({**b, "label": labels.get(b["id"], ""), "start_utc": start, "end_utc": _utc(F, e) if e else None,
                     "grid0_utc": None if start is None else grid(b, start)})
@@ -126,7 +126,7 @@ def step_rows(F, store, template: dict, animals: dict) -> list[dict]:
     order = template["follow"]["position_order"]
     out = []
     poses: dict = {}
-    clips = {c["id"]: c for c in F.rec["clips"]}
+    clips = {c["id"]: c for c in F.all_clips()}
     for b in follow_times(F, store, animals):
         if b["start"]["clip"] not in clips:
             continue
@@ -281,7 +281,7 @@ def flags(r: dict) -> list[str]:
 def behavior_rows(F, store, template: dict, animals: dict) -> list[dict]:
     """Every behavior, with its UTC, its follow and the step it belongs to."""
     fl = {b["id"]: b for b in follow_times(F, store, animals)}
-    clips = {c["id"]: c for c in F.rec["clips"]}
+    clips = {c["id"]: c for c in F.all_clips()}
     out = []
     for x in store.behaviors:
         b = fl.get(x["follow"])
@@ -317,35 +317,9 @@ def _stats(v):
             "sd": round(float(a.std(ddof=1)), 3) if len(v) > 1 else None}
 
 
-def runs(b, rs, step) -> list[dict]:
-    """Runs of steps in one state: surfacings (above water), dives (below), and out of view. A run is incomplete when
-    the step just before or after it wasn't marked or was out of view (the follow's start and end included)."""
-    rs = sorted(rs, key=lambda r: r["k"])
-    at = {r["k"]: r for r in rs}
-    out, cur = [], None
-    for r in rs:
-        if cur and cur["state"] == r["state"] and r["k"] == cur["k1"] + 1:
-            cur["k1"], cur["end_utc"] = r["k"], r["utc"]
-            cur["rows"].append(r)
-            continue
-        cur = {"follow": b["id"], "state": r["state"], "k0": r["k"], "k1": r["k"], "start_utc": r["utc"], "end_utc": r["utc"], "rows": [r]}
-        out.append(cur)
-    for x in out:
-        x["steps"] = x["k1"] - x["k0"] + 1
-        x["duration_s"] = round(x["steps"] * step, 2)
-        before, after = at.get(x["k0"] - 1), at.get(x["k1"] + 1)
-        x["incomplete"] = x["state"] != "out" and (before is None or after is None or before["state"] == "out" or after["state"] == "out")
-        x["behaviors"] = {}
-        for r in x.pop("rows"):
-            for n in r["behaviors"]:
-                x["behaviors"][n] = x["behaviors"].get(n, 0) + 1
-    return out
-
-
 def summaries(F, store, template: dict, rows: list, behs: list, animals: dict) -> list[dict]:
     """One summary per follow."""
     out = []
-    names = {d["id"]: d["name"] for d in template["follow"]["behaviors"]}
     for b in follow_times(F, store, animals):
         s0, s1 = b["start_utc"], b["end_utc"]
         rs = [r for r in rows if r["follow"] == b["id"]]
@@ -375,13 +349,7 @@ def summaries(F, store, template: dict, rows: list, behs: list, animals: dict) -
         net = None
         if len(pos) >= 2 and pos[-1]["utc"] > pos[0]["utc"]:
             net = round(math.hypot(pos[-1]["east"] - pos[0]["east"], pos[-1]["north"] - pos[0]["north"]) / (pos[-1]["utc"] - pos[0]["utc"]), 3)
-        counts = {}
-        for x in mine:
-            counts[x["type_name"]] = counts.get(x["type_name"], 0) + 1
-        for k, n in names.items():
-            if k != "other":
-                counts.setdefault(n, 0)
-        rr = runs(b, rs, step)
+        blows = sum(1 for x in mine if x["type"] == "blow")
         out.append({
             "follow": b["id"], "label": b["label"], "animal": animals.get(b["animal"], "?"), "animal_id": b["animal"],
             "start_utc": s0, "end_utc": s1, "open": s1 is None, "duration_s": None if dur is None else round(dur, 2), "interval_s": step,
@@ -395,9 +363,8 @@ def summaries(F, store, template: dict, rows: list, behs: list, animals: dict) -
             "time_out_s": round(states.count("out") * step, 2), "time_in_view_s": round(in_view, 2),
             "above_fraction": None if not in_view else round(states.count("above") * step / in_view, 3),
             "swim_speed_mps": split("speed_mps"), "net_speed_mps": net, "turning_rate_dps": split("turn_dps", absval=True),
-            "behaviors": [{"name": n, "n": c, "per_min": None if not dur else round(c / (dur / 60), 3),
-                           "per_min_in_view": None if not in_view else round(c / (in_view / 60), 3)} for n, c in counts.items()],
-            "surfacings": [x for x in rr if x["state"] == "above"], "dives": [x for x in rr if x["state"] == "below"], "runs": rr,
+            "blows": {"n": blows, "per_min": None if not dur else round(blows / (dur / 60), 3),
+                      "per_min_in_view": None if not in_view else round(blows / (in_view / 60), 3)},
             "vessel": _vessel_summary(rs),
         })
     return out
@@ -425,12 +392,11 @@ STEP_POINT_COLUMNS = ["follow_id", "follow", "animal", "step", "utc", "state", "
 FOLLOW_COLUMNS = ["follow_id", "follow", "animal", "start_utc", "end_utc", "duration_s", "step_s", "steps_on_grid", "steps_marked",
                   "steps_above", "steps_below", "steps_out", "time_above_s", "time_below_s", "time_out_s", "time_in_view_s", "above_fraction",
                   "positions", "headings", "steps_flagged", "swim_speed_median_mps", "swim_speed_mean_mps", "swim_speed_above_median_mps",
-                  "swim_speed_below_median_mps", "net_speed_mps", "turning_rate_median_dps", "surfacings", "dives", "behaviors",
+                  "swim_speed_below_median_mps", "net_speed_mps", "turning_rate_median_dps", "blows", "blows_per_min",
+                  "blows_per_min_in_view",
                   "vessel_closest_m", "vessel_closest_utc", "vessel_whale_median_m", "annotator", "note"]
 BEHAVIOR_COLUMNS = ["behavior_id", "follow_id", "follow", "animal", "behavior", "type", "utc", "local_time", "step", "clip", "video_file",
                     "frame", "media_s", "annotator", "source", "note"]
-RUN_COLUMNS = ["follow_id", "follow", "animal", "state", "first_step", "last_step", "steps", "start_utc", "end_utc", "duration_s",
-               "incomplete", "behaviors"]
 LOG_COLUMNS = ["utc", "local_time", "animal", "record", "type", "description", "follow", "clip", "video_file", "frame", "media_s",
                "lat", "lon", "annotator", "source", "note"]
 
@@ -471,7 +437,7 @@ def step_csv(rows):
 
 def step_point_csv(F, store, rows):
     """Every point of every step, in pixels and on the water."""
-    clips = {c["id"]: c for c in F.rec["clips"]}
+    clips = {c["id"]: c for c in F.all_clips()}
     for r in rows:
         pts = [("part", n, q) for n, q in r["points_px"].items()] + [("other", n, q) for n, q in r["others_px"].items()] + \
               [("heading", f"end {i + 1}", q) for i, q in enumerate(r["heading_px"] or [])]
@@ -490,30 +456,22 @@ def follow_csv(sums):
                st["grid"] if st["grid"] is not None else "", st["marked"], st["above"], st["below"], st["out"], s["time_above_s"],
                s["time_below_s"], s["time_out_s"], s["time_in_view_s"], _f(s["above_fraction"], 3), st["position"], st["heading"],
                st["flagged"], sp["all"]["median"], sp["all"]["mean"], sp["above"]["median"], sp["below"]["median"], s["net_speed_mps"],
-               tr["all"]["median"], len(s["surfacings"]), len(s["dives"]),
-               "; ".join(f"{x['name']} {x['n']} ({x['per_min'] if x['per_min'] is not None else '–'}/min)" for x in s["behaviors"]),
+               tr["all"]["median"], s["blows"]["n"], _f(s["blows"]["per_min"], 3), _f(s["blows"]["per_min_in_view"], 3),
                _f(s["vessel"]["closest_m"], 1), when(s["vessel"]["closest_utc"]), _f(s["vessel"]["median_m"], 1), s["annotator"], s["note"]]
 
 
 def behavior_csv(F, behs):
-    paths = {c["id"]: c["path"] for c in F.rec["clips"]}
+    paths = {c["id"]: c["path"] for c in F.all_clips()}
     for x in behs:
         yield [x["id"], x["follow"], x["follow_label"], x["animal"], x["type_name"], x["type"], when(x["utc"]),
                when(x["utc"], F.rec["tz_h"]).replace("T", " "), "" if x["step"] is None else x["step"] + 1, x["clip_name"],
                paths.get(x["clip"], ""), x["frame"], round(x["media_s"], 4), x["annotator"], x.get("source", "manual"), x.get("note", "")]
 
 
-def run_csv(sums):
-    for s in sums:
-        for x in s["runs"]:
-            yield [s["follow"], s["label"], s["animal"], x["state"], x["k0"] + 1, x["k1"] + 1, x["steps"], when(x["start_utc"]),
-                   when(x["end_utc"]), x["duration_s"], x["incomplete"], "; ".join(f"{k} {n}" for k, n in x["behaviors"].items())]
-
-
 def log_rows(F, rows: list, behs: list, meas: list, animals: dict, template: dict) -> list[list]:
     """Every record in one chronological list: steps, behaviors and measurements."""
     tz = F.rec["tz_h"]
-    clips = {c["id"]: c for c in F.rec["clips"]}
+    clips = {c["id"]: c for c in F.all_clips()}
     recs = []
     for r in rows:
         parts = [STATE_NAMES[r["state"]]]

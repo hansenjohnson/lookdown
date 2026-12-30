@@ -9,6 +9,7 @@ drawing tools, the timeline, the maps, the folder pickers and the files saved.
 | `ui_walkthrough.py` | From nothing: a project and its flights, a clock mark, a follow, a body condition measurement from the top and from the side, a calibration, the step table, the timeline, Metrics and Export. Makes the project the others use. |
 | `frames_clips.py` | Save frame; a clip marked with I and O, its end bar dragged, exported with its subtitles. |
 | `vessel.py` | The survey vessel: the launch check, timeline points, the boat on the 2D and 3D maps, the steps' vessel columns. |
+| `thermal.py` | A Mavic 3TA flight: its clip's thermal video, RGB \| Thermal, measuring on the thermal video, and the thermal camera in Setup. |
 | `saving_units.py` | The page's own folder picker (with New folder…), each table, Export…, and the units of distance. |
 | `native_dialogs.py` | The computer's own Save and folder dialogs, with a stand-in for zenity (Linux only). |
 

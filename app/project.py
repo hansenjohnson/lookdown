@@ -23,7 +23,7 @@ from . import __version__, importers
 from .catalog import Catalog
 from .config import add_recent, projects_dir, read_json, save_settings, settings, write_json
 from .annotations import DEFAULT_TEMPLATE, Store, check_template, merged
-from .flight import PLATFORMS, Flight
+from .flight import PLATFORMS, Flight, thermal_view
 
 FORMAT = 1
 
@@ -176,10 +176,13 @@ class Project:
         return None if made is None else made - (rec["tz_h"] * 3600 if rec.get("created_is_local") else 0)
 
     def find_clip(self, cid: str) -> tuple[Flight, dict]:
+        """The flight and clip with this id: a clip, or the thermal video filmed with one (as a clip of its own)."""
         for f in self.data["flights"]:
             for c in f["clips"]:
                 if c["id"] == cid:
                     return self.flight(f["id"]), c
+                if (c.get("thermal") or {}).get("id") == cid:
+                    return self.flight(f["id"]), thermal_view(c)
         raise ProjectError("That clip isn't in the project any more.")
 
     def _unique(self, name: str, fid: str | None = None) -> str:
@@ -197,7 +200,8 @@ class Project:
         for f in chosen:
             if f.get("platform") not in PLATFORMS:
                 raise ProjectError("Choose a platform for every flight.")
-            files = [f.get("log"), f.get("lidar"), f.get("vessel")] + [x for c in f["clips"] for x in (c.get("path"), c.get("srt"), c.get("proxy"))]
+            files = [f.get("log"), f.get("lidar"), f.get("vessel")] + [x for c in f["clips"] for x in (c.get("path"), c.get("srt"), c.get("proxy"))] \
+                + [x for c in f["clips"] if c.get("thermal") for x in (c["thermal"].get("path"), c["thermal"].get("srt"))]
             for x in files:
                 if x:
                     self.path(x["path"] if isinstance(x, dict) else x)
@@ -206,8 +210,7 @@ class Project:
                 "created_is_local": bool(f.get("created_is_local")), "launch_height_m": None, "height_source": "auto",
                 "heading_ref": None, "heading_offset_deg": 0.0, "log_nudge_s": 0.0, "camera": None, "notes": "",
                 "log": f.get("log"), "lidar": f.get("lidar"), "vessel": f.get("vessel"), "vessel_offset_s": 0.0, "match_note": f.get("match_note"),
-                "clips": [{"id": _id("c"), "name": c["name"], "path": c["path"], "srt": c.get("srt"), "proxy": c.get("proxy"),
-                           "media": c["media"], "anchor": None} for c in f["clips"]]})
+                "clips": [_new_clip(c) for c in f["clips"]]})
         self.data["flights"].sort(key=lambda f: min((c["media"].get("created") or 0 for c in f["clips"]), default=0))
         self.save()
 
@@ -266,7 +269,8 @@ class Project:
             raise ProjectError("That clip isn't in this flight.")
         if len(rec["clips"]) == 1:
             raise ProjectError("That is the flight's only clip. Remove the flight instead.")
-        if cid in json.dumps(self.store(fid).data):
+        text = json.dumps(self.store(fid).data)
+        if cid in text or ((c.get("thermal") or {}).get("id") or "\0") in text:
             raise ProjectError(f"{c['name']} has annotations. Delete them first, or keep the clip.")
         rec["clips"] = [x for x in rec["clips"] if x["id"] != cid]
         self.save()
@@ -290,15 +294,23 @@ class Project:
             elif "problem" not in e and e["info"] != c["media"]:
                 c["media"] = e["info"]
                 changed.append(c["name"])
-        side = {rel: e for rel, e in files.items() if e.get("kind") in ("srt", "lrf") and "problem" not in e}
+        have |= {c["thermal"]["path"] for f in self.data["flights"] for c in f["clips"] if c.get("thermal")}
+        side = {(str(PurePosixPath(rel).parent), PurePosixPath(rel).stem.lower(), e["kind"]): rel for rel, e in files.items()
+                if e.get("kind") in ("srt", "lrf") and "problem" not in e}
+        new = []
         for rel, e in sorted(files.items()):
             pp = PurePosixPath(rel)
             if e.get("kind") != "video" or "problem" in e or rel in have or str(pp.parent) not in folders:
                 continue
-            pick = lambda ext: next((r for r in side if PurePosixPath(r).parent == pp.parent and PurePosixPath(r).stem.lower() == pp.stem.lower()
-                                     and r.lower().endswith(ext)), None)
-            rec["clips"].append({"id": _id("c"), "name": pp.stem, "path": rel, "srt": pick(".srt"), "proxy": pick(".lrf"), "media": e["info"], "anchor": None})
-            added.append(pp.stem)
+            key = (str(pp.parent), pp.stem.lower())
+            new.append({"name": pp.stem, "path": rel, "srt": side.get((*key, "srt")), "proxy": side.get((*key, "lrf")), "media": e["info"]})
+        for c in pair_views(new):
+            mine = next((x for x in rec["clips"] if c.get("sensor") == "thermal" and _base(x["name"]) == _base(c["name"]) and not x.get("thermal")), None)
+            if mine:          # a thermal video for a clip already in the flight
+                mine["thermal"] = {"id": _id("c"), **{k: c[k] for k in ("name", "path", "srt", "media")}}
+            else:
+                rec["clips"].append(_new_clip(c))
+            added.append(c["name"])
         if added:
             rec["clips"].sort(key=lambda c: (c["media"].get("created") or 0, c["name"]))
         self.save()
@@ -344,6 +356,7 @@ class Project:
                 raise ProjectError(f"There is no folder {sub} in the data folder.")
         files = self.catalog().refresh(sub, progress, stop)
         have = {c["path"] for f in self.data["flights"] for c in f["clips"]}
+        have |= {c["thermal"]["path"] for f in self.data["flights"] for c in f["clips"] if c.get("thermal")}
         inside = (lambda rel: True) if not sub else (lambda rel: rel.startswith(sub.strip("/") + "/"))
         problems = [{"file": rel, "why": e["problem"]} for rel, e in sorted(files.items()) if "problem" in e and inside(rel)]
         logs = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "log" and "problem" not in e]
@@ -362,6 +375,7 @@ class Project:
             if srt:
                 clip["_srt_start"], clip["_track"] = srt[1]["info"]["clock_start"], srt[1]["info"]["track"]
             groups.setdefault(str(pp.parent), []).append(clip)
+        groups = {k: v for k, v in ((k, pair_views(v)) for k, v in groups.items()) if v}
         flights = []
         for folder, clips in groups.items():
             clips.sort(key=lambda c: (c.get("_srt_start") or c["media"].get("created") or 0, c["name"]))
@@ -397,6 +411,8 @@ class Project:
 
     def _suggest(self, folder: str, clips: list, logs: list, lidars: list, day_zone: float | None = None, vessels: list = ()) -> dict:
         parts = [p for p in PurePosixPath(folder).parts if p != "."]
+        if any(p.upper() == "DCIM" for p in parts):          # a drone's card copied whole: named by the folders above DCIM
+            parts = parts[:[p.upper() for p in parts].index("DCIM")]
         out = {"folder": folder, "name": " ".join(parts[-2:]) or self.root.name, "tz_h": 0.0, "created_is_local": False,
                "log": None, "lidar": None, "vessel": None, "platform": None, "match_note": None}
         enc = " ".join(c["media"]["encoder"] for c in clips).lower().replace(" ", "")
@@ -461,6 +477,56 @@ class Project:
                 r.pop("_near")
             out[kind + "s"] = rows
         return out
+
+
+# DJI's enterprise drones (the Mavic 3T and 3TA) name each camera's video of one recording alike, ending in a letter:
+# V the wide camera, T thermal, S the split screen of both, W wide and Z zoom on others.
+VIEW_NAME = re.compile(r"^(DJI_\d{14}_\d{4})_([A-Z])$", re.IGNORECASE)
+
+
+def _base(name: str) -> str | None:
+    m = VIEW_NAME.match(name)
+    return m.group(1).upper() if m else None
+
+
+def pair_views(clips: list) -> list:
+    """Clips as found in one folder, with each thermal video (_T) joined to the wide one filmed with it (_V, or _W or _Z)
+    as its `thermal`, and split-screen videos (_S) left out: they can't be placed on the water. A thermal video with no
+    other filmed with it stays a clip of its own, with `sensor` thermal."""
+    by = {}
+    for c in clips:
+        m = VIEW_NAME.match(c["name"])
+        if m:
+            by.setdefault(m.group(1).upper(), {})[m.group(2).upper()] = c
+    out = []
+    for c in clips:
+        m = VIEW_NAME.match(c["name"])
+        if not m:
+            out.append(c)
+            continue
+        views, letter = by[m.group(1).upper()], m.group(2).upper()
+        if letter == "S":
+            continue
+        if letter == "T":
+            if not any(x in views for x in "VWZ"):
+                out.append({**c, "sensor": "thermal"})
+            continue
+        main = next(views[x] for x in "VWZ" if x in views)
+        if c is not main:
+            continue          # only one wide video of a recording (a zoom video beside it isn't used yet)
+        t = views.get("T")
+        out.append({**c, "thermal": {k: t.get(k) for k in ("name", "path", "srt", "media")}} if t else c)
+    return out
+
+
+def _new_clip(c: dict) -> dict:
+    """A clip as stored in a flight, with ids for it and its thermal video."""
+    out = {"id": _id("c"), "name": c["name"], "path": c["path"], "srt": c.get("srt"), "proxy": c.get("proxy"), "media": c["media"], "anchor": None}
+    if c.get("sensor") == "thermal":
+        out["sensor"] = "thermal"
+    if c.get("thermal"):
+        out["thermal"] = {"id": _id("c"), **{k: c["thermal"].get(k) for k in ("name", "path", "srt", "media")}}
+    return out
 
 
 def _stray(clips: list) -> str | None:

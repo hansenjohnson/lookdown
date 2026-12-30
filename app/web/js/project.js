@@ -1,5 +1,5 @@
 // The Project tab: this project (its name, data folder and flights), the other projects, and finding flights to add.
-import { h, api, busy, toast, day, clock, dur, zone } from './util.js';
+import { h, api, busy, toast, day, clock, dur, zone, info } from './util.js';
 import { pickFolder, modal } from './dialogs.js';
 
 const when = (t, ms = 0) => t == null ? '–' : `${day(t)} ${clock(t, 0, ms)}`;
@@ -10,7 +10,8 @@ const start = f => {           // a flight's first moment, local time (roughly, 
 
 /** The Project tab, with a project open. */
 export function projectTab(A) {
-  if (!A.state.project) return [h('h2', {}, 'No project open'), h('p', {}, 'Open one, or create one, in ', h('button', { class: 'link', onclick: () => A.goPage('saved') }, 'Saved'), '.')];
+  if (!A.state.project) return [h('h2', {}, 'No project open'),
+    h('p', {}, 'Create one below, or open one in ', h('button', { class: 'link', onclick: () => A.goPage('saved') }, 'Saved'), '.'), newProject(A)];
   const p = A.state.project, fl = p.flights;
   const changeRoot = e => busy(e.target, async () => {
     const d = await pickFolder('Where is the data folder (the videos and logs)?', p.data_root || undefined); if (!d) return;
@@ -37,31 +38,30 @@ export function projectTab(A) {
       h('p', { class: 'muted' }, 'No flights yet. Find flights… looks through the data folder.')];
 }
 
-/** Project › Saved: every project on this computer, and a new one. */
-export function savedTab(A) {
-  return [h('h2', {}, 'Projects'), h('p', { class: 'muted' }, 'Open a project, or create one: a name and the folder with the videos and logs are all it needs.'), projectsPanel(A)];
-}
-
-/** The projects on this computer (the one open marked), and a new one: Project › Saved. */
-export function projectsPanel(A) {
-  const st = A.state, cur = st.project?.folder;
+/** A new project: a name and the data folder (Project › Current, only while no project is open). */
+function newProject(A) {
+  const st = A.state;
   const name = h('input', { type: 'text', placeholder: 'Right whales 2026', 'aria-label': 'New project name' });
   const data = h('input', { type: 'text', 'aria-label': 'Data folder for the new project', value: st.settings?.last_data_root || '' });
+  return h('div', { class: 'box' }, h('b', {}, 'New project'), info('A name and the folder with the videos and logs are all it needs. The data folder is only read; the project keeps its own small files in the projects folder.'),
+    h('div', { class: 'field' }, h('span', {}, 'Name'), name, h('span', {}, 'Data folder'),
+      h('div', { class: 'pick' }, data, h('button', { onclick: async () => { const p = await pickFolder('Where are the videos and logs?', data.value || undefined).catch(() => null); if (p) data.value = p; } }, 'Browse…'))),
+    h('button', { class: 'primary', onclick: e => busy(e.target, async () => {
+      A.update(await api('project/new', { name: name.value, data_root: data.value })); A.goPage?.('project'); setTimeout(() => findFlights(A), 300);
+    }) }, 'Create project'));
+}
+
+/** Project › Saved: every project on this computer (the one open marked). */
+export function savedTab(A) {
+  const st = A.state, cur = st.project?.folder;
   const open = (f, b) => busy(b, async () => { await A.update(await api('project/open', { folder: f })); A.goPage?.('project'); });
   const all = st.projects;
-  return [
+  return [h('h2', {}, 'Projects'),
     all.length ? h('table', { class: 'ann projects' }, h('tbody', {}, all.map(x => { const now = x.folder === cur;
       return h('tr', { class: now ? 'sel' : null, onclick: e => now ? A.goPage?.('project') : open(x.folder, e.currentTarget) },
         h('td', {}, h('b', {}, x.name), x.elsewhere ? h('div', { class: 'muted', style: 'white-space:normal' }, x.folder) : null),
         h('td', { class: 'muted' }, `${x.flights} flight${x.flights === 1 ? '' : 's'}`), h('td', { class: 'muted' }, day(x.changed)),
-        h('td', { class: 'acts' }, now ? h('span', { class: 'muted' }, 'Open now') : h('button', {}, 'Open'))); }))) : h('p', { class: 'muted' }, 'No projects yet.'),
-    h('div', { class: 'box' }, h('b', {}, 'New project'),
-      h('div', { class: 'field' }, h('span', {}, 'Name'), name, h('span', {}, 'Data folder'),
-        h('div', { class: 'pick' }, data, h('button', { onclick: async () => { const p = await pickFolder('Where are the videos and logs?', data.value || undefined).catch(() => null); if (p) data.value = p; } }, 'Browse…'))),
-      h('p', { class: 'muted' }, 'The data folder is only read. The project keeps its own small files in the projects folder.'),
-      h('button', { class: 'primary', onclick: e => busy(e.target, async () => {
-        A.update(await api('project/new', { name: name.value, data_root: data.value })); A.goPage?.('project'); setTimeout(() => findFlights(A), 300);
-      }) }, 'Create project')),
+        h('td', { class: 'acts' }, now ? h('span', { class: 'muted' }, 'Open now') : h('button', {}, 'Open'))); }))) : h('p', { class: 'muted' }, 'No projects yet: create one in ', h('button', { class: 'link', onclick: () => A.goPage('project') }, 'Current'), '.'),
     h('div', { class: 'row', style: 'margin-top:8px' },
       h('button', { title: st.projects_dir, onclick: e => busy(e.target, () => api('reveal', { which: 'projects' })) }, 'Show projects folder'),
       h('button', { title: 'Open a project kept in another folder', onclick: async e => { const f = await pickFolder('Open a project', undefined, true); if (f) open(f, e.target); } }, 'Open from another folder…'))];

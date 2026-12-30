@@ -50,7 +50,12 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--version", action="version", version=f"{branding.NAME} {__version__}")
+    ap.add_argument("--install-shortcut", action="store_true", help=f"make a double-clickable {branding.NAME} icon (Desktop, and Applications or the Start menu), then stop")
+    ap.add_argument("--if-needed", action="store_true", help="with --install-shortcut: only if it hasn't been made for this folder yet")
     a = ap.parse_args()
+    if a.install_shortcut:
+        from .shortcut import main as make_icon
+        sys.exit(make_icon(a.if_needed))
     from . import diag, instance
     from .config import setup_logging
     setup_logging(a.verbose)

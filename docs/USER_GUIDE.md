@@ -17,20 +17,26 @@ Some words used throughout:
 The window has four **panes**:
 
 - **Video** (top left). The clip, with the annotations drawn on it.
-  - Above the video are the flight and clip menus, **Layers ▾** (what is drawn), **Picture ▾** (brightness and contrast) and **Save frame**.
+  - Above the video are **Layers ▾** (what is drawn), **Picture ▾** (brightness and contrast) and **⤢ Fit panes**.
   - Below it are the play controls and **Details** (the camera's time, position, height and heading for the frame on screen).
 - **Timeline** (bottom). The whole flight, with its annotations and the feeds you choose under **Show ▾**: height, speed, the vessel's distance and more. Click anywhere on it to go there.
-- **Tools** (right). The tabs: **Project**, **Setup**, **Annotate**, **Metrics**, **Export**, **Settings** and **About**. Some have tabs of their own underneath, such as **Setup › Sync**.
+- **Tools** (right). The tabs: **Project**, **Setup**, **Annotate**, **Metrics**, **Export** and **Settings**. Some have tabs of their own underneath, such as **Setup › Sync**.
 - **Map**. The drone's track, the camera's view on the water, the annotations and the vessel. **3D** shows the flight in three dimensions.
 
-Each pane has buttons in its header: minimize (–), maximize (□), and open it in its own window (⧉), for example to put the map on a second screen. The name and version at the top right lead to **About**.
+The bar at the top shows the project and the flight open; click the flight's name to choose another (in **Project › Current**). The card at the top right with Lookdown's name and version opens **Settings › About**.
+
+Each pane has buttons in its header: minimize (–), maximize (□), and open it in its own window (⧉), for example to put the map on a second screen.
+
+Where a heading or setting has a small **i** beside it, hover over it (or click it to keep it open) for more about it.
 
 ### b. Make a project
 
-1. Start Lookdown. With no project open, it shows **Project › Saved**.
+1. Start Lookdown: double-click its icon (made the first time you double-click the start file; see the README). With no project open, it shows **Project › Current**.
 2. Under **New project**, type a name (such as *Right whales 2026*) and choose the **data folder**, then press **Create project**.
 3. Lookdown looks through the data folder and lists the flights it found, by day. Each one is matched to a flight log, a lidar log and a vessel track by time. Check them: a doubtful match is marked **Check** (hover to see why). Untick any you don't want, and press **Add** (it says how many flights, as in *Add 2 flights*).
-4. Choose a flight from the menu above the video.
+4. Click a flight in the list in **Project › Current** to open it.
+
+When you come back to a project, Lookdown opens it where you left it, on this computer: the same flight, clip and moment.
 
 ### c. Put the clocks on UTC
 
@@ -49,14 +55,14 @@ One clock mark per flight is enough: the camera's own clock carries it to the ot
 ### e. Annotate
 
 1. In **Settings › General**, type your name or initials under **Annotator**. You can't annotate without it.
-2. **Follow an animal** (Annotate › Follow). Choose or add the animal, go to the frame where it comes into view, and press **Start follow here**. At each step, press **A**, **Z** or **V** for its state (above water, below, out of view). Press **1**, **2** or **3** and click to mark its rostrum tip, blowholes or fluke notch. Press **B** at the frame of a blow. Press **Enter** to save the step and go on. See [Follows](#follows).
+2. **Follow an animal** (Annotate › Follow). Type its **Field ID** (A, B, C…) and, if known, its **EGNO**, go to the frame where it comes into view, and press **Start follow here**. At each step, press **A**, **Z** or **V** for its state (above water, below, out of view). Press **1**, **2** or **3** and click to mark its rostrum tip, blowholes or fluke notch. Press **B** at the frame of a blow. Press **Enter** to save the step and go on. See [Follows](#follows).
 3. **Measure its body** (Annotate › Body Condition). Pause on a frame where the whole animal is seen from above, and press **W**. Place the landmarks, check the midline, place the widths, grade the picture, and check the background points. See [Body condition](#body-condition).
 4. **Measure a calibration object** (Annotate › Calibration). Press **C** and click both ends of the rod. This shows how far off the flight's scale is.
 
 ### f. See the results and export
 
 - **Metrics** sums up each follow and averages each animal's measurements.
-- **Export** saves everything about the flight into a folder you choose: tables (CSV), and full-resolution frames for each measurement. It can also save the frame on screen, or a clip of the video.
+- **Export** saves the frame on screen or a clip of the video (**Imagery**), and the tables you tick, with the metrics and full-resolution frames for each measurement if you like, into a new folder (**Data**).
 
 ## Projects and the data folder
 
@@ -67,9 +73,10 @@ One clock mark per flight is enough: the camera's own clock carries it to the ot
 - its name, which can be changed there;
 - its **data folder**, with **Change…** for when the drive has a new name or letter;
 - its flights, with when each starts, its clips and logs;
-- **Find flights…**, **Show project folder** and **Close project**.
+- **Find flights…**, **Show project folder** and **Close project**;
+- With no project open, the tab shows **New project** instead (a name and a data folder are all it needs). To make another project, close the open one first.
 
-**Project › Saved** lists every project on this computer, newest first, with **Open**. It also has **New project**, **Show projects folder** and **Open from another folder…** (for a project kept somewhere else, such as one copied from another computer).
+**Project › Saved** lists every project on this computer, newest first, with **Open**. It also has **Show projects folder** and **Open from another folder…** (for a project kept somewhere else, such as one copied from another computer).
 
 Lookdown opens the last project used when it starts.
 
@@ -91,6 +98,10 @@ The flights are listed by day, to tick and check before adding:
 - **All of the data folder ▾** can narrow the search to one folder inside it.
 
 Each flight needs a different name. Lookdown remembers what each file holds (by its size and date), so the next search reads only new files. Search again after adding a new day's videos: flights already in the project aren't offered again.
+
+A flight is named after its folder and the one above it, such as *2026-08-14-NEA-DR 1B*. When a drone's card was copied whole (with its `DCIM` folder), it is named after the two folders above `DCIM`, such as *2026-08-13-NEA-DR 1T*.
+
+**Thermal drones (Mavic 3TA).** These record each camera's video of one recording side by side, named alike but for the last letter: `_V` the wide (color) camera, `_T` the thermal camera, `_S` a split screen of both. The thermal video joins its clip, so each clip has two videos to switch between (see [Thermal video](#thermal-video)). Split-screen videos are left out, since they can't be placed on the water, and so are still pictures. A thermal video recorded without a wide one becomes a clip of its own.
 
 ### Moving the data folder, or using another computer
 
@@ -192,11 +203,21 @@ The camera's own clock carries the mark to the flight's other clips, so one mark
 | , . | Previous or next frame |
 | Scroll, drag, double-click on the picture | Zoom, move, fit |
 
-Every key is listed in **Settings › Shortcuts**. The ← → step is set in **Settings › General**.
+Every key is listed in **Settings › Shortcuts**. The ← → step is set in **Settings › General** (**Step**); new follows take their time between steps from it too.
 
 **While paused**, the picture is the original video's frame at full resolution. It is sent as JPEG, for quick stepping. On Body Condition and Calibration it is sent as lossless PNG instead, with every pixel as the original has it (**Settings › General › Lossless frames while measuring**).
 
 **While playing**, a smaller copy is shown: the drone's own `.LRF` if it has one (the Mavic 3), the original if it is no bigger than 1080p, or else a copy made once, in the background, as soon as the flight is opened. **Play** shows how far it has got. These playback copies are kept on this computer (Settings › General shows their size, and can delete them).
+
+### Thermal video
+
+A clip from a thermal drone (the Mavic 3TA) has a thermal video filmed with it. **RGB | Thermal** above the video switches between them, at the same moment. The thermal video has the clip's clock, so nothing needs setting for it.
+
+- Everything works on either video: stepping, playing, follows, body condition and calibration measurements, and exporting a frame or clip (the clip is of the video shown).
+- Each video has its own lens and sensor: the thermal camera's are in **Setup › Camera** (from DJI's specifications). Positions and lengths on the thermal video use them, so a measurement means the same on both.
+- Each annotation belongs to the video it was made on, and is drawn only there. Clicking one in a list, on the timeline or on the map goes to its video.
+- The thermal video is 640 × 512, so each pixel covers several times as much as on the wide video. Measure fine detail, such as widths, on the wide video where you can.
+- Lookdown remembers which you chose, and opens on it next time.
 
 ### What the video shows
 
@@ -215,9 +236,9 @@ Every key is listed in **Settings › Shortcuts**. The ← → step is set in **
 
 ### The timeline
 
-- **Show ▾** chooses its feeds, in groups: annotations, follows, the flight log (height, speed, heading…), and the vessel. The list scrolls when long.
+- **Show ▾** chooses its feeds, in groups: annotations, follows, the flight log (height, camera pitch and heading, speed, the battery's charge), and the vessel. The list scrolls when long.
 - Drag across a stretch to zoom to it, and double-click for the whole flight. Scroll to zoom; Shift + scroll moves along it.
-- Hover over an annotation to see what it is, and click it to go to its frame.
+- Hover over an annotation to see what it is. Click it to go to its frame: the tab it belongs to opens with it picked out in its table (a follow step in its follow's step table, a measurement in its list), but it isn't opened for changing. Use **Continue** or **Edit** for that. Clicking an annotation on the map does the same.
 - Each animal has a lane of its own, with its follows, steps, behaviors and measurements, and so do calibration and the vessel.
 
 ### The maps
@@ -229,7 +250,9 @@ The 2D map shows the drone's track, where the log starts and ends, the camera's 
 - **Measure** gives distances and bearings between points you click (double-click or Esc to finish).
 - The layers button chooses what is drawn. The background is set in Settings › General: the coastline (works offline) or Esri Ocean (needs internet).
 
-**3D** shows the flight in three dimensions, for checking where the drone and camera were. It shows the drone's path at its height, what the camera sees on the water, and the annotations on a flat sea. Drag to turn and scroll to zoom, or use its buttons. **North up**, **Heading up** and its layers are at its top left. Click the track to go to that moment. **Follow drone** keeps close behind the drone.
+While paused, the point under the pointer on the video is shown on both maps, above everything else.
+
+**3D** shows the flight in three dimensions, for checking where the drone and camera were. It shows the drone's path at its height, what the camera sees on the water, the annotations on a flat sea, and the survey vessel as a boat 15 m long and 5 m tall (drawn larger when the view is far away, so it can still be seen). Drag to turn and scroll to zoom, or use its buttons. **North up**, **Heading up** and its layers are at its top left. Click the track to go to that moment. **Follow drone** keeps close behind the drone.
 
 ### Arranging the panes
 
@@ -244,11 +267,25 @@ A follow is the time the drone has one animal in view. Behavior rates are counte
 
 ### Starting a follow
 
-1. Under **New follow**, choose the animal, or **add** one with its label (such as *A*) and catalog ID.
-2. Choose the **time between steps** (1 s by default).
-3. Go to the frame where the animal comes into view, and press **Start follow here**.
+1. Under **New follow**, type the animal's **Field ID** and, if known, its **EGNO** (see [The animal](#the-animal)).
+2. Go to the frame where the animal comes into view, and press **Start follow here**.
 
-Below that, the list has every follow of the flight, of every animal. Click one to go to its start. **Continue** opens it, **View table** shows its steps (see below), and **×** deletes it. An open follow shows its animal, which can be changed there.
+The time between steps is the **Step** in Settings › General (1 s at first); a follow keeps the step it was started with.
+
+As the follow starts, the timeline zooms to 15 s either side of the moment, and the map to about 50 m across around the drone, with **Follow drone** on. This happens only at the start: zoom as you like afterwards.
+
+Below that, the list has every follow of the flight, of every animal. Click one to go to its start. **Continue** opens it, **View table** shows its steps (see below), and **×** deletes it. An open follow shows its animal's Field ID and EGNO, which can be changed there.
+
+### The animal
+
+Each animal has two cells, in New follow, New measurement and an open follow or measurement:
+
+- **Field ID**: its name in this flight, such as *A*, *B* or *C*. Field IDs belong to one flight: *A* in one flight is a different animal from *A* in another. The Field IDs already used in the flight are offered as you type.
+- **EGNO**: its catalog ID, if known. It can be left empty and filled in later.
+
+For a new follow or measurement, typing a Field ID the flight already has picks that animal, and shows its EGNO. A new Field ID makes a new animal when the follow or measurement starts. Left empty, the next free letter is used.
+
+In an open follow or measurement, typing another Field ID gives the record to that animal, or to a new one. An animal that no longer has any records is removed. Changing the EGNO changes it for all of the animal's records.
 
 ### Each step
 
@@ -267,11 +304,12 @@ Then:
 - **]** and **[** (or Page Down and Page Up) move through the steps without changing them. Add Shift for 10 steps. **Home** and **End** go to the first step and the last one marked.
 - Click a mark to select it, then drag it to move it, or press **Delete** to remove just that mark. **Clear step** removes everything at the step.
 - **N** adds a note to the step.
+- **G** (or **⌖ Step**) goes back to the open step's frame, after you've looked elsewhere on the timeline or map. What is marked stays as it is.
 - **Ctrl + Z** (⌘ + Z on a Mac) undoes.
 
 **End follow here** ends the follow when the animal leaves view. An ended follow can be reopened (**Reopen follow**), or its end moved (**Move end here**).
 
-Behavior names, keys and colors can be changed in **Settings › Annotations**, and behaviors added there. Keys A, Z, V, 1–5, H, N and L are taken while following.
+Behavior names, keys and colors can be changed in **Settings › Annotations**, and behaviors added there. Keys A, Z, V, 1–5, H, N, G and L are taken while following.
 
 ### Positions, speeds and flags
 
@@ -294,7 +332,7 @@ Open **Annotate › Body Condition**.
 
 ### Starting a measurement
 
-1. Under **New measurement**, choose the animal.
+1. Under **New measurement**, type the animal's **Field ID** and EGNO (see [The animal](#the-animal)).
 2. Pause on a frame where it can be seen whole, as close to straight down and as near the middle of the picture as you can.
 3. Press **New measurement** (**W**).
 4. Set its **Orientation**: back (seen from the top), left side, right side, or belly up.
@@ -375,14 +413,13 @@ Measure on frames where the object is near the middle of the picture and the cam
 
 ## Metrics
 
-**Metrics** sums up the flight. Results update as you annotate.
+**Metrics** sums up the flight on screen. Results update as you annotate. To save them, tick **Metrics** under Export › Data.
 
 **Follows**, for each follow:
 
-- time above water, below and out of view;
+- time above water, time below water, and time out of view. A follow's steps are too far apart to time each surfacing or dive, so only these totals are given;
 - swim speed (over the ground, between positions of the same body part) and turning rate;
-- surfacings and dives, how many and how long. One is *incomplete* when the step before or after it wasn't marked, or was out of view;
-- each behavior's count, and its rate per minute of follow and per minute in view.
+- the blow rate: blows per minute of follow and per minute in view. Every behavior is listed, with its step, in `behaviors.csv` (Export › Data › Behaviors).
 
 **Measurements**, for each animal: body condition (length, widths, landmark distances, body volume, surface area and body area index, as CollatriX works them out) from complete measurements, each view and length on its own. Then each calibration object, against its known length.
 
@@ -392,55 +429,50 @@ Times count steps, so they are to within half a step at each end. The methods an
 
 Everything that leaves Lookdown is in the **Export** tab, for the flight open. Exports are always in UTC and SI units (meters, seconds, degrees), whatever the screen shows.
 
+The tab has two parts: **Imagery** (the frame on screen, or a clip of the video) and **Data** (the tables, chosen with tick boxes).
+
 ### Choosing where to save
 
 Every export asks where to save it, in the computer's own dialogs, starting where you last saved:
 
-- A **table** or a **clip** opens a **Save as** dialog suggesting its name, which asks before replacing a file.
-- **Export…** and **Save frame** open a folder dialog.
+- A **clip** opens a **Save as** dialog suggesting its name, which asks before replacing a file.
+- **Export current frame…** and the data's **Export…** open a folder dialog.
 
 Where the computer's dialogs can't be shown, Lookdown's own folder picker is used instead (with **New folder…**). **Show the last export** opens the folder of the last thing saved.
 
-### Everything (Export…)
+### Imagery
 
-**Export…** makes a new folder in the folder you choose, named after the flight and the time, and opens it when it's done. It holds:
-
-- `README.txt`: what each file and column means;
-- `follows/`:
-  - `follows.csv`: one row per follow, with its summary;
-  - `steps.csv`: one row per step of every follow;
-  - `step_points.csv`: every point marked at every step, in pixels and on the water;
-  - `behaviors.csv`: every behavior, with the step it belongs to;
-  - `state_runs.csv`: surfacings, dives and times out of view;
-- `measurements/`:
-  - `measurements.csv`: one row per measurement;
-  - `widths.csv`: every width or height;
-  - `points.csv`: every point of every measurement, in pixels and on the water;
-  - `averages.csv`: averages per animal and kind;
-  - `calibration.csv`: each calibration object, against its known length;
-  - `images.csv` and `images/`: for each measurement, the frame at full resolution with its camera height, focal length, pixel size and pointing in its EXIF and XMP metadata (and in a JSON file beside it), and the same frame with the measurement drawn on it, for measuring in other programs;
-- `vessel.csv`: the survey vessel every second, when the flight has a track;
-- `settings.json`: the settings the numbers were worked out with.
-
-### Tables
-
-Each table can also be saved on its own as a CSV: **Steps**, **Follows**, **Surfacings and dives**, **Behaviors**, **Measurements**, **Widths**, **Vessel**, **All annotations** (in time order), and the **Frame table** (one row per whole UTC second: the time, the frame, and the camera's position, height and direction).
-
-### Frames and clips
-
-**Save frame** (above the video, or in the Export tab) saves the frame on screen as you see it. It comes from the original at full resolution, with the picture adjustments and the annotations shown on the paused frame (none if they're hidden). It is a JPEG with the camera's position, height and pointing in its EXIF and XMP metadata, and in a JSON file beside it.
+**Export current frame…** saves the frame on screen as you see it. It comes from the original at full resolution, with the picture adjustments and the annotations shown on the paused frame (none if they're hidden). It is a JPEG with the camera's position, height and pointing in its EXIF and XMP metadata, and in a JSON file beside it.
 
 **A clip of the video:**
 
-1. In the Export tab, press **Mark a clip from here**. A start and an end bar appear on the timeline.
+1. Press **Export video clip…**. This marks a clip from the frame on screen: a start and an end bar appear on the timeline.
 2. Drag the bars, or press **I** and **O** at the frames you want. **Go** goes to either end.
-3. Press **Export clip…**.
+3. Choose its size, and whether to save a subtitle file with it.
+4. Press **Export clip…**.
 
 The clip is re-encoded from the originals (H.264, at full size or at most 1080 high). It starts and ends on those exact frames, and joins clips if the stretch spans more than one. It shows the annotations and picture adjustments that show while playing (**Layers ▾** and **Picture ▾**). It is made in the background and can be stopped.
 
 Beside it, a subtitle file (`.srt`) gives the flight and clip, UTC and local time, position, camera height and heading, every 0.5 s at most. VLC and QuickTime load it by themselves.
 
 To record the video together with the timeline or the map, use a screen recorder (on a Mac, ⌘ Shift 5). **⤢ Fit panes** and popping panes out help arrange them.
+
+### Data
+
+Tick what to export (**Select all** and **Deselect all** help), then press **Export…** at the bottom. The parts ticked go into one new folder in the folder you choose, named after the flight and the time, which opens when it's done. Lookdown remembers what you ticked. Hover over the **i** beside each part for the files it writes.
+
+| Part | Files |
+|---|---|
+| Follow steps | `follows/steps.csv` (one row per step of every follow) and `follows/step_points.csv` (every point marked at every step, in pixels and on the water) |
+| Behaviors | `follows/behaviors.csv`: every behavior, with the step it belongs to |
+| Metrics | `follows/follows.csv` (each follow's summary, as in the Metrics tab: times above and below water, speeds, the blow rate), `measurements/averages.csv` (each animal's averages) and `measurements/calibration.csv` (each calibration object against its known length) |
+| Measurements | `measurements/measurements.csv` (one row per measurement), `widths.csv` (every width or height) and `points.csv` (every point, in pixels and on the water) |
+| Measurement images | `measurements/images/` and `images.csv`: for each measurement, the frame at full resolution with its camera height, focal length, pixel size and pointing in its EXIF and XMP metadata (and in a JSON file beside it), and the same frame with the measurement drawn on it, for measuring in other programs |
+| Vessel | `vessel.csv`: the survey vessel every second (when the flight has a track) |
+| All annotations | `all_annotations.csv`: steps, behaviors and measurements in one list, in time order |
+| Frame table | `frames.csv`: one row per whole UTC second: the time, the frame, and the camera's position, height and direction |
+
+Every export also has `README.txt`, which says what was chosen and what each file and column means, and `settings.json`, the settings the numbers were worked out with.
 
 ## The survey vessel
 
@@ -488,7 +520,7 @@ Settings belong to this computer, except where it says *for the whole project*.
 ### Settings › General
 
 - **Annotator**: your name or initials, saved with everything you annotate. Needed to annotate.
-- **← → step by**: 0.5, 1, 2, 5 or 10 s.
+- **Step**: 0.5, 1, 2, 5 or 10 s. How far ← → move, and the time between steps of a new follow.
 - **Map background**: the coastline (works offline) or Esri Ocean (needs internet).
 - **Lossless frames while measuring**: see [Playing and stepping](#playing-and-stepping).
 - **Calibration objects** (for the whole project): each object's known length.
@@ -497,7 +529,6 @@ Settings belong to this computer, except where it says *for the whole project*.
   - **short distance**: the animal's lengths and widths, and other measurements (such as ft);
   - **long distance**: the vessel's distances, the map's ruler and the 3D grid (such as nautical miles or yards);
   - time of day.
-- **Timeline shows**: which feeds the timeline has (the same as Show ▾).
 - **Layout**: fit the panes to the video automatically, fit them now, or reset the layout.
 - **Playback copies**: their size, and **Delete playback copies**. They are made again when needed.
 
@@ -520,7 +551,11 @@ The definitions, **for the whole project**, saved together with the button at th
 
 ### Settings › Guide
 
-This guide.
+This guide, with its contents beside it (or, in a narrow pane, in a bar across the top that names the section you're reading: click it for the list).
+
+### Settings › About
+
+The version, what's new (the changelog), where Lookdown keeps everything, and **Save diagnostics…** (see [When something goes wrong](#when-something-goes-wrong)).
 
 ## When something goes wrong
 
@@ -532,15 +567,15 @@ This guide.
 - **Positions or lengths look wrong.** Check the clock in Setup › Sync, the height in Setup › Flight, and the Guides and heading check in Setup › Camera. Then measure a calibration object.
 - **Your Python wasn't tested.** The start file warns if Lookdown wasn't tested with the Python it found. It may still work. Python 3.10 to 3.14 are tested.
 
-**About** shows where Lookdown keeps everything: this project, the data folder, the projects, the settings, the log file and the playback copies. Click a path to open it.
+**Settings › About** shows where Lookdown keeps everything: this project, the data folder, the projects, the settings, the log file and the playback copies. Click a path to open it.
 
-The **log file** records what was done and any errors, to find the cause of a problem. When reporting a problem, **About › Save diagnostics…** saves a zip to send along. It holds the log files, this computer's settings, the program's and packages' versions, the project's settings file, and the names and sizes of the files in its folders. It never holds videos, the contents of flight logs, or annotations.
+The **log file** records what was done and any errors, to find the cause of a problem. When reporting a problem, **Settings › About › Save diagnostics…** saves a zip to send along. It holds the log files, this computer's settings, the program's and packages' versions, the project's settings file, and the names and sizes of the files in its folders. It never holds videos, the contents of flight logs, or annotations.
 
 ## What to know about the numbers
 
 - **Heading.** The Mavic 3's gimbal heading in AirData is magnetic, so Lookdown adds the World Magnetic Model's declination for the place and date. The Inspire 2's is already true. Setup › Camera checks this on every flight.
 - **Height.** Barometer height is measured from the launch point, so the launch height matters. With a lidar log, the good laser readings correct the barometer. The lidar writes exactly 130 or 150 m when it gets no echo, and those readings are dropped.
-- **Scale** comes from the lens and sensor specifications, and the share of the sensor's width the video uses. The Inspire 2's scale was checked against calibration rods (within 2% at 59.94 fps, about 5% short at 29.97 fps); the Mavic 3's hasn't been checked yet.
+- **Scale** comes from the lens and sensor specifications, and the share of the sensor's width the video uses. The Inspire 2's scale was checked against calibration rods (within 2% at 59.94 fps, about 5% short at 29.97 fps); the Mavic 3's and Mavic 3TA's (wide and thermal) haven't been checked yet. A calibration rod measured on both of a 3TA's videos checks both.
 - **Lens distortion** isn't calibrated for either drone, so measure near the middle of the frame.
 - **Positions** aren't given within 3° of the horizon.
 - The sea surface is treated as flat and still. Movement is over the ground, not through the water.

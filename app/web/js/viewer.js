@@ -11,13 +11,17 @@ export class Viewer {
     Object.assign(this.video, { muted: true, playsInline: true, preload: 'auto' });
     stage.replaceChildren(this.canvas, this.note);
     this.clip = null; this.t = 0; this.bitmap = null; this.pose = null; this.seq = 0; this.view = null; this.guides = false; this.waiting = false;
-    new ResizeObserver(() => { this.keep(); this.draw(); }).observe(stage);
+    this.resized = new ResizeObserver(() => { this.keep(); this.draw(); });
+    this.resized.observe(stage);
     this.mouse();
     this.video.addEventListener('seeked', () => { if (!this.playing && !this.bitmap) this.draw(); });
     // at the end of a clip, the program may go straight on into the next (on.ended returns true if it did)
     this.video.addEventListener('ended', () => { if (!this.on.ended?.(this)) this.pause(); });
     this.video.addEventListener('error', () => { if (this.video.src && this.clip) this.say('The playback copy couldn’t be played. Stepping still works.'); });
   }
+  /** Done with: when the page is built again (another project), the old viewer stops drawing and playing. */
+  close() { this.resized.disconnect(); this.video.pause(); this.video.removeAttribute('src'); this.clip = null; this.closed = true; }
+
   get playing() { return this.clip && !this.video.paused; }
   /** Paused frames as lossless PNG (while measuring) rather than JPEG (quicker to step through). Changing it shows the frame again. */
   get lossless() { return !!this._lossless; }
@@ -188,6 +192,7 @@ export class Viewer {
 
   // ---------------------------------------------------------------- drawing
   draw() {
+    if (this.closed) return;
     const [w, H] = this.box(), dpr = devicePixelRatio || 1, c = this.canvas, g = c.getContext('2d');
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(H * dpr); }
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, H);
