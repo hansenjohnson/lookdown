@@ -1,6 +1,6 @@
 // Tabs of the Tools pane: Setup (Flight, Sync, Camera), Settings (General, Shortcuts), Export and About. Annotate is in follow.js
 // and measure.js; Metrics and Settings › Annotations in annotate.js; Project in project.js.
-import { changelog } from './guide.js';
+import { changelog, markdown } from './guide.js';
 import { h, api, busy, toast, clock, day, zone, num, MOD, UNIT_CHOICES, DEFAULT_UNITS, fmt, info } from './util.js';
 import { frameAndClip, whereTo, shown, saveFile } from './clipexport.js';
 
@@ -324,6 +324,31 @@ export function shortcutsTab(A) {
 }
 
 /** What this program is, what it runs on, and where it keeps things. */
+/** About › Updates: asks GitHub for the latest release, only when the button is pressed, and says how to update. */
+let update = null;          // the last check: {update} or {error}
+function updatesBox(A) {
+  const app = A.state.app, u = update?.update;
+  const check = h('button', { onclick: e => busy(e.target, async () => {
+    try { update = await api('updates/check', {}); } catch (err) { update = { error: err.message }; }
+    A.side();
+  }) }, update ? 'Check again' : 'Check for updates');
+  const out = [h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Updates',
+    info(`Asks GitHub for the latest release of ${app.name}, only when you press the button. Nothing is downloaded or installed.`)), check)];
+  if (update?.error) out.push(h('p', { style: 'color:var(--alert)' }, update.error));
+  else if (u && !u.newer) out.push(h('p', {}, `${app.name} ${u.current} is the latest version.`,
+    u.current !== u.latest ? ` (The latest release is ${u.latest}.)` : ''));
+  else if (u) {
+    out.push(h('p', {}, h('b', {}, `${u.name} is available`), u.published ? ` (published ${u.published.slice(0, 10)})` : '', `. This is ${u.current}.`),
+      u.notes ? h('div', { class: 'changelog update-notes' }, ...markdown(u.notes, { prefix: 'release-' })) : null,
+      h('p', {}, 'To update: ', u.git ? h('span', {}, 'this folder is a git checkout, so run ', h('code', {}, 'git pull'), ' in it, ')
+        : h('span', {}, 'download the release’s zip (“Source code”) from ', h('a', { href: u.url, target: '_blank', rel: 'noopener' }, 'its page'),
+          ', and unzip it over ', h('button', { class: 'link', onclick: e => busy(e.target, () => api('reveal', { which: 'program' })) }, 'this folder'), ', '),
+        `then quit ${app.name} and double-click the start file. Your projects and settings are kept elsewhere, so they aren’t touched.`),
+      h('div', { class: 'row' }, h('a', { class: 'button primary', href: u.url, target: '_blank', rel: 'noopener' }, 'Open the release page')));
+  }
+  return h('div', { class: 'box', id: 'updates' }, ...out);
+}
+
 export function aboutTab(A) {
   const app = A.state.app, paths = h('div', {}, h('p', { class: 'muted' }, 'Looking…')), more = h('div', {});
   const folder = (which, path) => path ? h('button', { class: 'link mono wrap', title: 'Show in the file browser', onclick: e => busy(e.target, () => api('reveal', { which })) }, path) : '–';
@@ -343,6 +368,7 @@ export function aboutTab(A) {
       h('div', {}, h('h2', {}, `${app.name} ${app.version}`), h('p', {}, app.tagline + '.'))),
     h('p', { class: 'muted' }, `${app.name} is a working title. Free software under the GNU General Public License, version 3 or later. How to use it: `,
       h('button', { class: 'link', onclick: () => A.goPage('guide') }, 'Settings › Guide'), '.'),
+    updatesBox(A),
     changelog(A),
     h('h3', {}, 'File paths', info('Click a path to open it in the file browser. The log file records what was done and any errors, for finding the cause of a problem.')), paths,
     more,

@@ -74,7 +74,13 @@ def outdir(name: str) -> Path:
 def start(extra_env: dict | None = None) -> subprocess.Popen:
     """The program, with its own settings folder, the computer's dialogs turned off (the page's own picker is used)."""
     stop()
-    env = {**os.environ, "APP_SETTINGS_DIR": str(WORK / "settings"), "APP_NATIVE_DIALOGS": "0", **(extra_env or {})}
+    # GitHub's latest release, a stand-in (About › Check for updates): a file, which urllib reads as it would the address
+    gh = WORK / "github" / "releases"
+    gh.mkdir(parents=True, exist_ok=True)
+    (gh / "latest").write_text(json.dumps({"tag_name": "v99.0.0", "name": "v99.0.0 (a stand-in)", "published_at": "2027-01-01T00:00:00Z",
+                                           "body": "## Changes\n\n- **Better** things.", "html_url": "https://example.com/release"}))
+    env = {**os.environ, "APP_SETTINGS_DIR": str(WORK / "settings"), "APP_NATIVE_DIALOGS": "0", "APP_UPDATE_API": (WORK / "github").as_uri(),
+           **(extra_env or {})}
     log = open(WORK / "server.log", "a")
     p = subprocess.Popen([sys.executable, "-m", "app", "--no-browser", "--port", str(PORT)], cwd=ROOT, env=env, stdout=log, stderr=log)
     (WORK / "server.pid").write_text(str(p.pid))

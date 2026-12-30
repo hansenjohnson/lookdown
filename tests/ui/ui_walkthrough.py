@@ -234,6 +234,11 @@ async def main():
         check(back == ["2026-08-14-NEA-DR 1B", 63.25], "reopened at the same flight and moment", back)
         await pg.click("#bar .appname"); await P.wait(500)
         check(await js("[__app.tab, __app.page]") == ["settings", "about"], "the name card opens Settings › About")
+        await pg.click('#updates button:text-is("Check for updates")'); await P.wait(1500)
+        up = await pg.locator("#updates").inner_text()
+        check("v99.0.0 (a stand-in) is available" in up and "Better things." in up and await pg.locator('#updates a:text-is("Open the release page")').count() == 1,
+              "About › Check for updates: a newer release, its notes, and how to update", up[:160])
+        await P.shot("updates", "#updates")
 
         print("closing the project")
         await js("fetch('/api/project/close',{method:'POST',headers:{'X-App':'1'}})"); await pg.reload(); await P.wait(2500)

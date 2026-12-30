@@ -525,3 +525,36 @@ def test_annotating_a_thermal_video(tmp_path, make_video):
             th = st["project"]["flights"][0]["clips"][0]["thermal"]
             assert th["play"]["ready"] and th["missing"] is False
     asyncio.run(go())
+
+
+def test_checking_for_updates(tmp_path, monkeypatch):
+    """About › Check for updates asks GitHub's latest release (here, a stand-in) and compares its version with this one."""
+    from aiohttp import web as aweb
+    from app import __version__, updates
+    assert updates.is_newer("v99.0.0") and not updates.is_newer(__version__) and not updates.is_newer("0.1") and updates.parse_version("v1.2") == (1, 2, 0)
+    answer = {"tag_name": "v99.1.0", "name": "Lookdown v99.1.0", "published_at": "2027-01-02T10:00:00Z", "body": "Better things.",
+              "html_url": "https://github.com/x/y/releases/tag/v99.1.0"}
+
+    async def go():
+        gh = aweb.Application()
+        status = {"code": 200}
+
+        async def latest(req):
+            return aweb.json_response(answer, status=status["code"])
+        gh.router.add_get("/releases/latest", latest)
+        async with TestServer(gh) as srv:
+            monkeypatch.setenv("APP_UPDATE_API", str(srv.make_url("")).rstrip("/"))
+            async with TestClient(TestServer(App().build())) as c:
+                r = await (await c.post("/api/updates/check", json={})).json()
+                u = r["update"]
+                assert u["newer"] and u["latest"] == "99.1.0" and u["current"] == __version__ and u["notes"] == "Better things." and u["url"].endswith("v99.1.0")
+                answer["tag_name"] = "v" + __version__
+                assert (await (await c.post("/api/updates/check", json={})).json())["update"]["newer"] is False
+                status["code"] = 404
+                r = await c.post("/api/updates/check", json={})
+                assert r.status == 400 and "No release" in (await r.json())["error"]
+            monkeypatch.setenv("APP_UPDATE_API", "http://127.0.0.1:9")                          # nothing there: said plainly
+            async with TestClient(TestServer(App().build())) as c:
+                r = await c.post("/api/updates/check", json={})
+                assert r.status == 400 and "Couldn't reach GitHub" in (await r.json())["error"]
+    asyncio.run(go())

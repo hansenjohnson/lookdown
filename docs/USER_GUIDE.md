@@ -557,6 +557,8 @@ This guide, with its contents beside it (or, in a narrow pane, in a bar across t
 
 The version, what's new (the changelog), where Lookdown keeps everything, and **Save diagnostics…** (see [When something goes wrong](#when-something-goes-wrong)).
 
+**Check for updates** asks GitHub for the latest release of Lookdown (only when you press it). If there's a newer one, it shows its notes and how to update: download the release's zip from its page and unzip it over Lookdown's folder (or `git pull`, if the folder is a git checkout), then quit Lookdown and double-click the start file. Your projects and settings are kept elsewhere, so they aren't touched.
+
 ## When something goes wrong
 
 - **The data folder isn't there.** The drive isn't connected, or has a new name or letter. Connect it, or press **Change…** in the Project tab and choose it.

@@ -669,12 +669,21 @@ class App:
         self.last_export = str(path.parent)
         return reply({"path": str(path)})
 
+    async def check_updates(self, req):
+        """Whether GitHub has a newer release than this one (only when asked: About › Check for updates)."""
+        from . import updates
+        try:
+            return reply({"update": await self.run(updates.check)})
+        except updates.UpdateError as e:
+            raise ProjectError(str(e)) from None
+
     async def reveal(self, req):
         """Open one of the program's own folders in Finder, Explorer or the file manager. Only those folders."""
         which = (await req.json()).get("which")
         info = self.about_info()
         path = {"project": info["project_dir"], "data": info["data_dir"], "settings": info["settings_dir"], "cache": info["cache_dir"],
-                "export": getattr(self, "last_export", None), "projects": str(config.projects_dir()), "logs": str(config.log_dir())}.get(which)
+                "export": getattr(self, "last_export", None), "projects": str(config.projects_dir()), "logs": str(config.log_dir()),
+                "program": str(Path(__file__).resolve().parent.parent)}.get(which)
         if not path:
             raise ProjectError("That folder isn't known.")
         if which == "cache":
@@ -924,7 +933,7 @@ class App:
             return reply({"slug": branding.SLUG, "version": __version__})
         r.add_get("/", home)
         r.add_static("/static", WEB)
-        for m, path, h in (("GET", "alive", alive), ("GET", "{which:guide|changelog}", self.doc), ("GET", "state", self.get_state), ("GET", "fs", self.fs), ("POST", "fs/folder", self.mkdir), ("POST", "pick/folder", self.pick_folder), ("POST", "diagnostics", self.diagnostics), ("POST", "project/new", self.new),
+        for m, path, h in (("GET", "alive", alive), ("GET", "{which:guide|changelog}", self.doc), ("GET", "state", self.get_state), ("GET", "fs", self.fs), ("POST", "fs/folder", self.mkdir), ("POST", "pick/folder", self.pick_folder), ("POST", "diagnostics", self.diagnostics), ("POST", "updates/check", self.check_updates), ("POST", "project/new", self.new),
                            ("POST", "project/open", self.open), ("POST", "project/close", self.close), ("PATCH", "project", self.rename), ("POST", "log", self.page_log), ("POST", "project/relocate", self.relocate),
                            ("POST", "scan", self.scan), ("GET", "scan", self.scan_progress), ("GET", "flight/{id}/files", self.files),
                            ("DELETE", "flight/{id}/clips/{cid}", self.remove_clip), ("POST", "flight/{id}/reload", self.reload_flight),

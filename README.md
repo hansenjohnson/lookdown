@@ -21,7 +21,7 @@
 4. The first start also makes a **Lookdown icon**: on a Mac, Lookdown in Applications (and Launchpad) and on the Desktop; on Windows, on the Desktop and in the Start menu; on Linux, in the applications menu and on the Desktop. From then on, double-click the icon to start Lookdown. Drag it to the Dock, or pin it to the taskbar, to keep it handy. If you move the folder, double-click the start file in its new place and the icon is made again.
 5. Lookdown opens in your browser (Chrome or Edge are recommended). Keep the Terminal (or console) window open while you work, and close it to quit. Starting it again while it runs opens another window on the same Lookdown.
 
-To update, replace the folder's files with the new version's (or `git pull`) and start it again. Your projects and settings are kept elsewhere, in this computer's own folder for programs' settings, so they aren't touched.
+To update, **Settings › About › Check for updates** says whether there's a newer release, with a link to it. Download it from the [releases page](https://github.com/hansenjohnson/lookdown/releases/latest), replace the folder's files with the new version's (or `git pull`), and start it again. Your projects and settings are kept elsewhere, in this computer's own folder for programs' settings, so they aren't touched.
 
 ## Use
 

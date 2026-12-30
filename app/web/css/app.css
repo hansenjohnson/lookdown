@@ -229,3 +229,7 @@ tr.picked td { box-shadow:inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--acce
 .seg[hidden] { display:none; }
 .seg button { border:0 !important; border-radius:0 !important; margin:0 !important; }
 .seg button[aria-pressed="true"] { background:var(--accent) !important; color:#fff !important; }
+/* a link that looks like a button (About › Updates: the release page) */
+a.button { display:inline-block; text-decoration:none; background:var(--panel); border:1px solid var(--line); border-radius:5px; padding:.3em .75em; color:inherit; }
+a.button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.update-notes { max-height:14em; margin:6px 0; }

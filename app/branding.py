@@ -9,3 +9,4 @@ NAME = "Lookdown"          # shown to people
 SLUG = "lookdown"          # settings and cache folder names, export file names
 TAGLINE = "Whale movement and behavior from drone imagery"
 PORT = 8770
+REPO = "hansenjohnson/lookdown"   # on GitHub: where its releases are published, for checking for updates

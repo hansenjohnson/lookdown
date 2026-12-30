@@ -32,6 +32,8 @@ app/
                  safely (write_json, read_json, replace) and notices for the page
   instance.py    one Lookdown per computer: a lock file in the settings folder, and the port the running one is on
   diag.py        the crash log, the start-up lines of the log, and Save diagnostics (About)
+  updates.py     Settings › About › Check for updates: the latest GitHub release (branding.REPO) against __version__;
+                 asks only when pressed, never downloads. APP_UPDATE_API points it elsewhere (the tests)
   shortcut.py    the double-clickable icon (python -m app --install-shortcut [--if-needed], run by the start files): an app in
                  Applications and the Desktop (Mac), shortcuts on the Desktop and in the Start menu (Windows), menu and Desktop
                  entries (Linux), opening the start file in a window. Made on the computer, so it isn't held back as downloaded
