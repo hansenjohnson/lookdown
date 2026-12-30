@@ -17,7 +17,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import __version__, branding, measure, metrics
+from . import __version__, branding, measure, metrics, vessel
 from .annotations import GRADES, LANDMARKS, stations
 
 README = """{name} export of {flight}
@@ -28,22 +28,40 @@ angles degrees (headings true, clockwise from north). Pixels are of the original
 its top left corner. east_m and north_m are meters east and north of the point straight below the camera.
 
 follows/
-  follows.csv        one row per follow: time in each state, speeds, behaviours and their rates
+  follows.csv        one row per follow: time in each state, speeds, behaviors and their rates
   steps.csv          one row per step of every follow
   step_points.csv    every point marked at every step, in pixels and on the water
-  behaviors.csv      every behaviour, with the step it belongs to
+  behaviors.csv      every behavior, with the step it belongs to
   state_runs.csv     runs of steps in one state: surfacings (above water), dives (below), out of view
+vessel.csv           the survey vessel along the flight, every second: its position and uncertainty, the drone's, and the
+                     measures between them (distance along the surface, bearings, speed, course over ground)
 measurements/
   measurements.csv   one row per measurement: lengths, landmarks, body condition, quality grades, camera; widths by percent
-  widths.csv         every width of every body condition measurement: total, and each side from the midline
+  widths.csv         every width (or height, from the side) of every body condition measurement: total, and each side
   points.csv         every point of every measurement (midline, landmarks, width ends), in pixels and on the water
-  averages.csv       per animal and kind, averaged; each measure leaves out measurements with a grade of {worst} or poorer
+  averages.csv       per animal and kind (body condition: also per view and length), averaged; each measure leaves out measurements with a grade of {worst} or poorer
                      that bears on it (which grades bear on which measures: grade_use in settings.json)
   calibration.csv    per calibration object: measured against known length
   images.csv         the pictures, with what other programs ask for: altitude, focal length, pixel size
   images/            <name>.jpg (full resolution, nothing drawn, camera metadata inside), <name>.json (the same details),
                      <name>_annotated.jpg (with the measurement drawn on it)
 settings.json        the settings used: volume and body area index methods and ranges, width spacing, and so on
+
+The survey vessel (when the flight has its track): positions between its GPS fixes are interpolated along a straight line,
+not across gaps; vessel_sigma_m is how far off that may be (more between sparse fixes and in turns), and vessel_flags says
+when it was turning or far from a fix. Its course is over the ground, from its positions. In steps.csv, at each step:
+vessel_whale_m (distance along the surface), bearing_vessel_to_whale_deg, vessel_rel_whale_heading_deg (where the vessel
+is relative to the whale's heading: 0 dead ahead, positive to the whale's right), vessel_course_rel_whale_deg (0 heading
+straight at the whale, positive to the right of it), vessel_toward_whale_mps (the part of the vessel's speed toward the
+whale; negative away). follows.csv has each follow's closest approach and median distance.
+
+What a body condition measurement measured: orientation (dorsal, right, left, ventral); view, top or side; cross_measure, what
+the measures across the body are: widths from the top, dorsoventral heights from the side (the width_* columns hold whichever it
+is); midline_through, the landmarks its midline was drawn through; length_from and length_to, the landmarks its length runs
+between (rostrum, blowholes, insertion, fluke_notch), and every percent along it (pct_of_length, insertion_pct...) is of that
+length. body_condition is true only for a view from the top from rostrum to fluke_notch: only those have volume, surface area and
+body area index, and only they are averaged as body length and body condition. The rest are averaged apart, one row per view and
+length in averages.csv, for converting between landmarks elsewhere.
 
 Body condition follows CollatriX (Bierlich et al. 2021): volume from circular (or elliptical) frustums between widths;
 surface area from a parabola fitted to the widths (or trapezoids); body area index = surface area / (length of that stretch)^2 x 100.
@@ -67,13 +85,13 @@ def _f(v, n):
     return "" if v is None else round(v, n)
 
 
-def export(P, F, store, frames, folder: Path | None = None, progress=None) -> Path:
+def export(P, F, store, frames, folder: Path | None = None, progress=None, parent: Path | None = None) -> Path:
     """Write everything for flight F. frames(clip, frame) gives the frame as an RGB array, full size."""
     t = P.data["template"]
     animals = {a["id"]: a["label"] for a in store.data["animals"]}
     catalog = {a["id"]: a.get("catalog", "") for a in store.data["animals"]}
     made = datetime.now(timezone.utc)
-    out = folder or P.folder / "exports" / f"{_safe(F.rec['name'])}_{made.strftime('%Y%m%d-%H%M%S')}"
+    out = folder or (parent or P.folder / "exports") / f"{_safe(F.rec['name'])}_{made.strftime('%Y%m%d-%H%M%S')}"
     out.mkdir(parents=True, exist_ok=True)
     # ---------------- follows
     rows = metrics.step_rows(F, store, t, animals)
@@ -84,6 +102,8 @@ def export(P, F, store, frames, folder: Path | None = None, progress=None) -> Pa
     _w(out / "follows" / "step_points.csv", metrics.STEP_POINT_COLUMNS, metrics.step_point_csv(F, store, rows))
     _w(out / "follows" / "behaviors.csv", metrics.BEHAVIOR_COLUMNS, metrics.behavior_csv(F, behs))
     _w(out / "follows" / "state_runs.csv", metrics.RUN_COLUMNS, metrics.run_csv(sums))
+    if F.vessel:
+        _w(out / "vessel.csv", vessel.CSV_COLUMNS, vessel.csv_rows(F))
     # ---------------- measurements
     items = measure.compute_all(F, store, t)
     summ = measure.summary(items, t, animals)
@@ -107,9 +127,7 @@ def export(P, F, store, frames, folder: Path | None = None, progress=None) -> Pa
             clean = annotated = f"(not made: {e})"
         mrows.append(measure_row(F, m, t, animals, catalog, clean, annotated, summ["exclude_grade"], pcts))
         for w in m.get("widths_m") or []:
-            wrows.append([m["id"], animals.get(m.get("animal"), ""), when(m["utc"]), w["pct"], _f(w["width_m"], 4), _f(w["left_m"], 4),
-                          _f(w["right_m"], 4), _f(w["pct_of_length"], 3), _f(w["width_px"], 2), _f(w["left_px"], 2), _f(w["right_px"], 2),
-                          w["skipped"], w["auto"]])
+            wrows.append(width_row(m, w, animals))
         for q in m["points"]:
             prows.append([m["id"], animals.get(m.get("animal"), "") if m.get("animal") else m.get("object", ""), m["type"], point_name(q, m["type"]),
                           q["x_px"], q["y_px"], _f(q["lat"], 8), _f(q["lon"], 8), _f(q["east_m"], 3), _f(q["north_m"], 3)])
@@ -146,32 +164,34 @@ def image_name(m, animals) -> str:
 
 
 def point_name(q, typ="body_condition") -> str:
-    """midline 1… (point 1… for other lines), curve 1…, a landmark's name, width 3 centre / left / right."""
+    """midline 1… (point 1, 2 for a calibration object's ends), curve 1…, a landmark's name, width 3 center / left / right, background 1…"""
     r, i = q["role"], q["index"]
     if r == "landmark":
         return str(i)
-    names = {"pt": "midline {}" if typ == "body_condition" else "point {}", "curve": "curve {}", "w_centre": "width {} centre", "w_left": "width {} left", "w_right": "width {} right"}
+    names = {"pt": "midline {}" if typ == "body_condition" else "point {}", "curve": "curve {}", "w_center": "width {} center", "w_left": "width {} left", "w_right": "width {} right",
+             "background": "background {}"}
     return names.get(r, r + " {}").format(i + 1)
 
 
 MEASURE_COLUMNS = ["measurement_id", "kind", "type", "name", "animal", "catalog_id", "utc", "local_time", "clip", "video_file", "frame",
                    "media_s", "image", "annotated_image", "camera_altitude_m", "focal_length_mm", "pixel_size_mm", "image_width_px",
                    "image_height_px", "camera_lat", "camera_lon", "camera_heading_deg", "camera_pitch_deg", "camera_roll_deg",
-                   "off_nadir_deg", "cm_per_px", "height_source", "points", "curve", "length_m", "straight_m", "known_m", "error_pct",
-                   "bearing_true_deg", "rostrum_to_blowholes_m", "eye_width_m", "rostrum_to_eyes_m", "fluke_span_m", "peduncle_pct",
-                   "peduncle_m", "blowholes_pct", "landmarks_skipped", "width_step_pct", "widths_measured", "widths_skipped",
+                   "off_nadir_deg", "cm_per_px", "height_source", "orientation", "view", "cross_measure", "midline_through", "length_from",
+                   "length_to", "body_condition", "points", "length_m", "straight_m", "known_m", "error_pct",
+                   "bearing_true_deg", "rostrum_to_blowholes_m", "eye_width_m", "rostrum_to_eyes_m", "fluke_span_m", "insertion_pct",
+                   "insertion_m", "blowholes_pct", "landmarks_skipped", "width_step_pct", "widths_measured", "widths_skipped", "widths_mirrored", "background_points",
                    "volume_m3", "volume_method", "volume_range_pct", "volume_note", "sa_m2", "bai", "bai_method", "bai_range_pct", "bai_note",
                    "volume_circle_m3", "volume_ellipse_m3", "sa_parabola_m2", "bai_parabola", "sa_trapezoid_m2", "bai_trapezoid",
                    *[f"grade_{g['letter']}_{g['id']}" for g in GRADES], "grade", "grades_complete", "grade_for_length", "grade_for_body",
-                   "grade_for_landmarks", "length_in_averages", "body_in_averages", "landmarks_in_averages", "orientation", "annotator", "source", "note"]
-WIDTH_COLUMNS = ["measurement_id", "animal", "utc", "pct_of_length", "width_m", "left_m", "right_m", "width_pct_of_length", "width_px",
-                 "left_px", "right_px", "skipped", "found_in_picture"]
+                   "grade_for_landmarks", "length_in_averages", "body_in_averages", "landmarks_in_averages", "annotator", "source", "note"]
+WIDTH_COLUMNS = ["measurement_id", "animal", "utc", "orientation", "view", "cross_measure", "length_from", "length_to", "pct_of_length", "width_m", "left_m", "right_m", "width_pct_of_length", "width_px",
+                 "left_px", "right_px", "skipped", "mirrored_onto"]
 POINT_COLUMNS = ["measurement_id", "animal_or_object", "type", "point", "x_px", "y_px", "lat", "lon", "east_m", "north_m"]
 IMAGE_COLUMNS = ["image", "annotated_image", "measurement_id", "utc", "altitude_m", "focal_length_mm", "pixel_size_mm", "image_width_px",
                  "image_height_px", "camera_lat", "camera_lon", "camera_heading_deg", "camera_pitch_deg", "camera_roll_deg", "height_source"]
-AVERAGE_COLUMNS = ["animal", "type", "name", "measurements", "used_for_length", "used_for_body", "used_for_landmarks", "ungraded", "length_mean_m", "length_sd_m", "length_cv",
+AVERAGE_COLUMNS = ["animal", "type", "name", "view", "cross_measure", "length_from", "length_to", "body_condition", "measurements", "used_for_length", "used_for_body", "used_for_landmarks", "ungraded", "length_mean_m", "length_sd_m", "length_cv",
                    "volume_mean_m3", "volume_sd_m3", "sa_mean_m2", "bai_mean", "bai_sd", "rostrum_to_blowholes_mean_m", "eye_width_mean_m",
-                   "rostrum_to_eyes_mean_m", "fluke_span_mean_m", "peduncle_mean_pct"]
+                   "rostrum_to_eyes_mean_m", "fluke_span_mean_m", "insertion_mean_pct"]
 
 
 def measure_row(F, m, t, animals, catalog, clean, annotated, worst, pcts) -> list:
@@ -182,26 +202,45 @@ def measure_row(F, m, t, animals, catalog, clean, annotated, worst, pcts) -> lis
     clip = F.clip(m["clip"])
     gf = m.get("grade_for") or {}
     use = [m["kind"] == "animal" and measure.usable(m, k, worst) for k in ("length", "body", "landmarks")]
+    bc = m["type"] == "body_condition"
     return [m["id"], m["kind"], m["type"], m.get("object") or m.get("name") or "", animals.get(m.get("animal"), "") if m.get("animal") else "",
             catalog.get(m.get("animal"), "") if m.get("animal") else "", when(m["utc"]),
             metrics.when(m["utc"], F.rec["tz_h"]).replace("T", " ") if m["utc"] else "", clip["name"], clip["path"], m["frame"],
             round(m["media_s"], 4), clean, annotated, _f(c.get("altitude_m"), 3), c["focal_length_mm"], c["pixel_size_mm"],
             c["image_width_px"], c["image_height_px"], _f(c.get("lat"), 8), _f(c.get("lon"), 8), _f(c.get("heading_deg"), 2),
             _f(c.get("pitch_deg"), 2), _f(c.get("roll_deg"), 2), _f(c.get("off_nadir_deg"), 2), _f(c.get("cm_per_px"), 4), c["height_source"],
-            len(m["pts"]), bool(m.get("curve")), _f(m.get("length_m"), 4), _f(m.get("straight_m"), 4), _f(m.get("known_m"), 4),
+            *(_shape(m) if bc else [m.get("orientation", "") or "", "", "", "", "", "", ""]),
+            len(m["pts"]), _f(m.get("length_m"), 4), _f(m.get("straight_m"), 4), _f(m.get("known_m"), 4),
             _f(m.get("error_pct"), 3), _f(m.get("bearing"), 2), _f(L.get("rostrum_to_blowholes_m"), 4), _f(L.get("eye_width_m"), 4),
-            _f(L.get("rostrum_to_eyes_m"), 4), _f(L.get("fluke_span_m"), 4), _f(L.get("peduncle_pct"), 3), _f(L.get("peduncle_m"), 4),
+            _f(L.get("rostrum_to_eyes_m"), 4), _f(L.get("fluke_span_m"), 4), _f(L.get("insertion_pct"), 3), _f(L.get("insertion_m"), 4),
             _f(L.get("blowholes_pct"), 3), "; ".join(m.get("skipped") or []),
             (m.get("widths") or {}).get("step_pct", "") if m["type"] == "body_condition" else "",
-            sum(1 for w in W if w["width_m"] is not None), sum(1 for w in W if w["skipped"]),
+            sum(1 for w in W if w["width_m"] is not None), sum(1 for w in W if w["skipped"]), sum(1 for w in W if w.get("mirrored")),
+            len(m.get("background") or []),
             _f(cond.get("volume_m3"), 5), cond.get("volume_method", ""), "-".join(f"{x:g}" for x in cond.get("volume_range", [])),
             cond.get("volume_note", ""), _f(cond.get("sa_m2"), 5), _f(cond.get("bai"), 4), cond.get("bai_method", ""),
             "-".join(f"{x:g}" for x in cond.get("bai_range", [])), cond.get("bai_note", ""), _f(cond.get("volume_circle_m3"), 5),
             _f(cond.get("volume_ellipse_m3"), 5), _f(cond.get("sa_parabola_m2"), 5), _f(cond.get("bai_parabola"), 4),
             _f(cond.get("sa_trapezoid_m2"), 5), _f(cond.get("bai_trapezoid"), 4), *[g.get(d["id"], "") for d in GRADES],
             "" if m.get("grade") is None else m["grade"], bool(m.get("grades_complete")), *[gf.get(k, "") or "" for k in ("length", "body", "landmarks")],
-            *use, m.get("orientation", "") or "", m["annotator"], m.get("source", "manual"),
+            *use, m["annotator"], m.get("source", "manual"),
             m.get("note", ""), *[_f((byp.get(p) or {}).get("width_m"), 4) for p in pcts]]
+
+
+def width_row(m, w, animals) -> list:
+    """One width (or height, from the side) of a body condition measurement, for widths.csv."""
+    return [m["id"], animals.get(m.get("animal"), ""), when(m["utc"]), m.get("orientation", ""), m.get("view", ""), m.get("cross", ""),
+            m.get("length_from") or "", m.get("length_to") or "", w["pct"], _f(w["width_m"], 4), _f(w["left_m"], 4),
+            _f(w["right_m"], 4), _f(w["pct_of_length"], 3), _f(w["width_px"], 2), _f(w["left_px"], 2), _f(w["right_px"], 2),
+            w["skipped"], w.get("mirrored") or ""]
+
+
+def _shape(m) -> list:
+    """What a body condition measurement measured: its orientation, view (top or side), what the measures across it are
+    (widths or heights), the landmarks its midline runs through, what its length runs between, and whether it counts as body
+    length and body condition (from above, rostrum tip to fluke notch)."""
+    return [m.get("orientation", "") or "", m.get("view", ""), m.get("cross", ""), "; ".join(m.get("midline_through") or []),
+            m.get("length_from") or "", m.get("length_to") or "", bool(m.get("body_condition"))]
 
 
 def average_rows(summ, pcts):
@@ -209,9 +248,10 @@ def average_rows(summ, pcts):
         bc = g["type"] == "body_condition"
         s = lambda k, x="mean": (g.get(k) or {}).get(x, "") if bc else ""
         by = {round(w["pct"], 3): w for w in g.get("widths", [])}
-        yield [g["animal"], g["type"], g["name"], g["n"], g["n_used"], g.get("n_used_body", ""), g.get("n_used_landmarks", ""), g["ungraded"], g["length_m"]["mean"], g["length_m"]["sd"],
+        yield [g["animal"], g["type"], g["name"], g.get("view", ""), g.get("cross", ""), g.get("length_from") or "", g.get("length_to") or "",
+               g.get("body_condition", ""), g["n"], g["n_used"], g.get("n_used_body", ""), g.get("n_used_landmarks", ""), g["ungraded"], g["length_m"]["mean"], g["length_m"]["sd"],
                g["length_m"]["cv"], s("volume_m3"), s("volume_m3", "sd"), s("sa_m2"), s("bai"), s("bai", "sd"), s("rostrum_to_blowholes_m"),
-               s("eye_width_m"), s("rostrum_to_eyes_m"), s("fluke_span_m"), s("peduncle_pct"),
+               s("eye_width_m"), s("rostrum_to_eyes_m"), s("fluke_span_m"), s("insertion_pct"),
                *[(by.get(p) or {}).get("width_m", {}).get("mean", "") if bc else "" for p in pcts]]
 
 
@@ -276,7 +316,7 @@ def xmp_packet(meta: dict) -> bytes:
     dji = {"RelativeAltitude": v("altitude_m", 3), "AbsoluteAltitude": v("altitude_m", 3), "GpsLatitude": v("lat", 8),
            "GpsLongitude": v("lon", 8), "GimbalYawDegree": v("heading_deg", 2), "GimbalPitchDegree": v("pitch_deg", 2),
            "GimbalRollDegree": v("roll_deg", 2), "FlightYawDegree": v("heading_deg", 2)}
-    own = {"MeasurementId": meta["measurement_id"], "Flight": meta["flight"], "Clip": meta["clip"], "Frame": meta["frame"],
+    own = {"MeasurementId": meta.get("measurement_id"), "Flight": meta["flight"], "Clip": meta["clip"], "Frame": meta["frame"],
            "UTC": meta["utc"], "CameraHeightAboveSea": v("altitude_m", 3), "HeightSource": meta.get("height_source"),
            "FocalLengthMM": v("focal_length_mm", 3), "FocalLengthPx": v("focal_length_px", 2), "SensorWidthMM": v("sensor_width_mm", 4),
            "PixelSizeMM": v("pixel_size_mm", 7), "Animal": meta.get("animal"), "Type": meta.get("type")}
@@ -318,7 +358,7 @@ def draw_measurement(img: Image.Image, m: dict, t: dict, animals: dict) -> Image
     W = img.width
     lw, r, fs = max(2, W // 900), max(7, W // 260), max(14, W // 110)
     font, small = _font(fs), _font(max(11, int(fs * 0.75)))
-    col = {"body_condition": "#4de1ff", "head_length": "#ffe14d", "other": "#ff66e0"}.get(m["type"], "#ffffff")
+    col = "#4de1ff" if m["type"] == "body_condition" else "#ffffff"
 
     def text(xy, s, fill="#ffffff", f=font):
         g.text(xy, s, fill=fill, font=f, stroke_width=max(2, lw), stroke_fill="#000000")
@@ -332,8 +372,9 @@ def draw_measurement(img: Image.Image, m: dict, t: dict, animals: dict) -> Image
             text((x + r + 4, y - r - fs), label, c, small)
     line = measure.midline(m) if m["type"] == "body_condition" else m["pts"]
     pts = [tuple(p) for p in line]
-    g.line(pts, fill="#000000", width=lw + 3)
-    g.line(pts, fill=col, width=lw)
+    if len(pts) >= 2:                      # a body condition measurement may not have its midline yet
+        g.line(pts, fill="#000000", width=lw + 3)
+        g.line(pts, fill=col, width=lw)
     for i, p in enumerate(m["pts"]):
         ring(p, col)
     if m["type"] == "body_condition":
@@ -341,9 +382,9 @@ def draw_measurement(img: Image.Image, m: dict, t: dict, animals: dict) -> Image
         for k, p in (m.get("landmarks") or {}).items():
             ring(p, "#ffb347", names.get(k, k))
         seg = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line, line[1:]))
-        gap = seg * (m.get("widths") or {}).get("step_pct", 5) / 100          # pixels between neighbouring widths
+        gap = seg * (m.get("widths") or {}).get("step_pct", 5) / 100          # pixels between neighboring widths
         every = max(1, math.ceil(fs * 4 / max(gap, 1)))                       # label only as many as there's room for
-        for k, (st, w) in enumerate(zip((m.get("widths") or {}).get("stations") or [], m.get("widths_m") or [])):
+        for k, (st, w) in enumerate(zip((m.get("widths") or {}).get("stations") or [] if len(line) >= 2 else [], m.get("widths_m") or [])):
             if st["skipped"] or st["l"] is None or st["r"] is None:
                 continue
             c, L, R = measure.width_ends(line, st)

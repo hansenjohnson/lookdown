@@ -1,7 +1,7 @@
-"""Movement and behaviour worked out from follows: one row per step, and a summary per follow.
+"""Movement and behavior worked out from follows: one row per step, and a summary per follow.
 
 Nothing here is stored. Every number is worked out from what was marked (pixels, frames, states,
-behaviours) and the flight as it stands, so a corrected clock, height or heading corrects every
+behaviors) and the flight as it stands, so a corrected clock, height or heading corrects every
 speed and rate. Inputs and outputs are plain dicts and lists, so models can be added on top later.
 
 Definitions
@@ -14,7 +14,7 @@ Definitions
   swim speed      over the ground, of one body part: between the furthest steps within SPEED_WINDOW_S / 2
                   either side that marked the same part, at least SPEED_WINDOW_S / 2 apart
   turning rate    from headings one step apart
-  behaviour       at its own frame; it belongs to the step whose grid moment is nearest (within half a step)
+  behavior        at its own frame; it belongs to the step whose grid moment is nearest (within half a step)
   rates           per minute of follow, and per minute in view (steps above or below water)
   surfacing       a run of steps above water; a dive, a run below water. Incomplete when it touches the follow's
                   start or end or a step out of view, or a step wasn't marked
@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
+from . import vessel
 from .annotations import PARTS, behavior_def
 
 SPEED_WINDOW_S = 5.0
@@ -39,8 +40,8 @@ CLICK_PX = 3.0          # how far a click lands from where it was meant
 OBLIQUE_DEG, EDGE, DRONE_FAST, DRONE_TURN, SHORT_LINE_M = 30.0, 0.8, 2.0, 10.0, 1.0
 CAMERA_TILT = 10.0           # °/s of gimbal pitch
 CAMERA_BEFORE_S, CAMERA_AFTER_S = 1.5, 0.2
-OFF_TRACK_TIMES = 5.0        # a position this many times the follow's typical step-to-step scatter off its neighbours' midpoint is flagged,
-OFF_TRACK_MIN_M = 1.0        # and at least this far off. (Neighbouring steps share most of their errors, such as height and heading
+OFF_TRACK_TIMES = 5.0        # a position this many times the follow's typical step-to-step scatter off its neighbors' midpoint is flagged,
+OFF_TRACK_MIN_M = 1.0        # and at least this far off. (Neighboring steps share most of their errors, such as height and heading
                              # bias, so the scatter within the follow is the yardstick, not each position's own uncertainty.)
 STATE_NAMES = {"above": "above water", "below": "below water", "out": "out of view"}
 
@@ -178,6 +179,7 @@ def step_rows(F, store, template: dict, animals: dict) -> list[dict]:
     _behaviors_into(out, behavior_rows(F, store, template, animals))
     for r in out:
         r["flags"] = flags(r)
+        r.update(vessel.whale_measures(F.vessel.at(r["utc"]) if F.vessel else None, r["lat"], r["lon"], r["heading"]))
     return out
 
 
@@ -220,13 +222,13 @@ def _off_track(rows):
         if d is None:
             continue
         lim = max(OFF_TRACK_MIN_M, OFF_TRACK_TIMES * float(np.median(by[r["follow"]])))
-        # one step thrown off also moves its neighbours' midpoints: flag only the worst of the three
+        # one step thrown off also moves its neighbors' midpoints: flag only the worst of the three
         nb = [at[(r["follow"], r["k"] + j)]["off_track_m"] for j in (-1, 1) if (r["follow"], r["k"] + j) in at]
         r["off_track"] = d > lim and all(x is None or d >= x for x in nb)
 
 
 def _rates(rows, follows):
-    """Swim speed over about SPEED_WINDOW_S, centred, from one body part (the step's position part) at both ends;
+    """Swim speed over about SPEED_WINDOW_S, centered, from one body part (the step's position part) at both ends;
     turning rate from one step to the next."""
     by = {}
     for r in rows:
@@ -275,9 +277,9 @@ def flags(r: dict) -> list[str]:
     return f
 
 
-# ---------------------------------------------------------------- behaviours
+# ---------------------------------------------------------------- behaviors
 def behavior_rows(F, store, template: dict, animals: dict) -> list[dict]:
-    """Every behaviour, with its UTC, its follow and the step it belongs to."""
+    """Every behavior, with its UTC, its follow and the step it belongs to."""
     fl = {b["id"]: b for b in follow_times(F, store, animals)}
     clips = {c["id"]: c for c in F.rec["clips"]}
     out = []
@@ -396,8 +398,18 @@ def summaries(F, store, template: dict, rows: list, behs: list, animals: dict) -
             "behaviors": [{"name": n, "n": c, "per_min": None if not dur else round(c / (dur / 60), 3),
                            "per_min_in_view": None if not in_view else round(c / (in_view / 60), 3)} for n, c in counts.items()],
             "surfacings": [x for x in rr if x["state"] == "above"], "dives": [x for x in rr if x["state"] == "below"], "runs": rr,
+            "vessel": _vessel_summary(rs),
         })
     return out
+
+
+def _vessel_summary(rs: list) -> dict:
+    """How close the vessel came to the whale during a follow, at the steps with both positions."""
+    d = [(r["vessel_whale_m"], r["utc"]) for r in rs if r.get("vessel_whale_m") is not None]
+    if not d:
+        return {"closest_m": None, "closest_utc": None, "median_m": None, "n": 0}
+    m = min(d)
+    return {"closest_m": m[0], "closest_utc": m[1], "median_m": round(float(np.median([x for x, _ in d])), 1), "n": len(d)}
 
 
 # ---------------------------------------------------------------- CSV
@@ -406,13 +418,15 @@ STEP_COLUMNS = ["follow_id", "follow", "animal", "step", "grid_utc", "utc", "cli
                 "rostrum_x", "rostrum_y", "blowholes_x", "blowholes_y", "fluke_notch_x", "fluke_notch_y", "approximate_x", "approximate_y", "other_points",
                 "heading_x1", "heading_y1", "heading_x2", "heading_y2", "heading_true_deg", "heading_line_m", "heading_sigma_deg",
                 "swim_speed_mps", "speed_part", "turning_rate_dps", "behaviors", "camera_height_m", "camera_pitch_deg", "off_nadir_deg",
-                "center_dist", "drone_speed_mps", "camera_turn_dps", "camera_tilt_dps", "off_track_m", "flags", "source", "annotator", "note"]
+                "center_dist", "drone_speed_mps", "camera_turn_dps", "camera_tilt_dps", "off_track_m",
+                "vessel_lat", "vessel_lon", "vessel_sigma_m", "vessel_flags", *[m["id"] for m in vessel.WHALE_MEASURES],
+                "flags", "source", "annotator", "note"]
 STEP_POINT_COLUMNS = ["follow_id", "follow", "animal", "step", "utc", "state", "point", "name", "x_px", "y_px", "lat", "lon", "east_m", "north_m"]
 FOLLOW_COLUMNS = ["follow_id", "follow", "animal", "start_utc", "end_utc", "duration_s", "step_s", "steps_on_grid", "steps_marked",
                   "steps_above", "steps_below", "steps_out", "time_above_s", "time_below_s", "time_out_s", "time_in_view_s", "above_fraction",
                   "positions", "headings", "steps_flagged", "swim_speed_median_mps", "swim_speed_mean_mps", "swim_speed_above_median_mps",
                   "swim_speed_below_median_mps", "net_speed_mps", "turning_rate_median_dps", "surfacings", "dives", "behaviors",
-                  "annotator", "note"]
+                  "vessel_closest_m", "vessel_closest_utc", "vessel_whale_median_m", "annotator", "note"]
 BEHAVIOR_COLUMNS = ["behavior_id", "follow_id", "follow", "animal", "behavior", "type", "utc", "local_time", "step", "clip", "video_file",
                     "frame", "media_s", "annotator", "source", "note"]
 RUN_COLUMNS = ["follow_id", "follow", "animal", "state", "first_step", "last_step", "steps", "start_utc", "end_utc", "duration_s",
@@ -449,7 +463,9 @@ def step_csv(rows):
                _f(hd[0][0], 2), _f(hd[0][1], 2), _f(hd[1][0], 2), _f(hd[1][1], 2), _f(r["heading"], 2), _f(r["heading_len_m"], 3),
                _f(r["heading_sigma_deg"], 1), _f(r["speed_mps"], 3), r["speed_part"] or "", _f(r["turn_dps"], 2), "; ".join(r["behaviors"]),
                _f(r["camera_height"], 2), _f(r["camera_pitch"], 1), _f(r["off_nadir"], 1), _f(r["center_dist"], 3), _f(r["drone_speed"], 2),
-               _f(r["drone_turn"], 1), _f(r.get("camera_tilt"), 1), _f(r.get("off_track_m"), 2), "; ".join(r["flags"]), r["source"],
+               _f(r["drone_turn"], 1), _f(r.get("camera_tilt"), 1), _f(r.get("off_track_m"), 2),
+               _f(r.get("vessel_lat"), 7), _f(r.get("vessel_lon"), 7), _f(r.get("vessel_sigma_m"), 1), "; ".join(r.get("vessel_flags") or []),
+               *[_f(r.get(m["id"]), 3) for m in vessel.WHALE_MEASURES], "; ".join(r["flags"]), r["source"],
                r["annotator"], r["note"]]
 
 
@@ -476,7 +492,7 @@ def follow_csv(sums):
                st["flagged"], sp["all"]["median"], sp["all"]["mean"], sp["above"]["median"], sp["below"]["median"], s["net_speed_mps"],
                tr["all"]["median"], len(s["surfacings"]), len(s["dives"]),
                "; ".join(f"{x['name']} {x['n']} ({x['per_min'] if x['per_min'] is not None else '–'}/min)" for x in s["behaviors"]),
-               s["annotator"], s["note"]]
+               _f(s["vessel"]["closest_m"], 1), when(s["vessel"]["closest_utc"]), _f(s["vessel"]["median_m"], 1), s["annotator"], s["note"]]
 
 
 def behavior_csv(F, behs):
@@ -495,7 +511,7 @@ def run_csv(sums):
 
 
 def log_rows(F, rows: list, behs: list, meas: list, animals: dict, template: dict) -> list[list]:
-    """Every record in one chronological list: steps, behaviours and measurements."""
+    """Every record in one chronological list: steps, behaviors and measurements."""
     tz = F.rec["tz_h"]
     clips = {c["id"]: c for c in F.rec["clips"]}
     recs = []

@@ -1,5 +1,8 @@
-// The right-hand tabs: Setup (Flight, Sync, Camera), Settings (General, Shortcuts), About. Annotate, Data and Metrics are in annotate.js.
+// Tabs of the Tools pane: Setup (Flight, Sync, Camera), Settings (General, Shortcuts), Export and About. Annotate is in follow.js
+// and measure.js; Metrics and Settings › Annotations in annotate.js; Project in project.js.
+import { changelog } from './guide.js';
 import { h, api, busy, toast, clock, day, zone, num, MOD, UNIT_CHOICES, DEFAULT_UNITS, fmt } from './util.js';
+import { frameAndClip, whereTo, shown, saveFile } from './clipexport.js';
 
 const LEVEL = { good: 'Good', fair: 'Fair', poor: 'Not checked', none: 'No time' };
 const tag = l => h('span', { class: 'tag ' + l }, LEVEL[l]);
@@ -17,15 +20,21 @@ export function flightTab(A) {
   const f = A.flight, r = f.resolved, save = (c, el) => busy(el, async () => A.update(await api('flight/' + f.id, c, 'PATCH')));
   return [
     r.problems.length ? h('div', { class: 'box warn' }, r.problems.map(p => h('p', {}, p))) : null,
+    calWarning(A),
     h('div', { class: 'field' }, h('span', {}, 'Name'), h('input', { type: 'text', value: f.name, onchange: e => save({ name: e.target.value }) }),
       h('span', {}, 'Platform'), h('select', { onchange: e => save({ platform: e.target.value, camera: null, heading_ref: null }) }, Object.entries(A.state.platforms).map(([k, p]) => h('option', { value: k, selected: k === f.platform }, p.name)))),
     h('h3', {}, 'Clips'),
-    f.clips.map(c => h('div', { class: 'box' + (c.id === A.clip?.id ? ' on' : '') }, h('div', { class: 'row' }, h('button', { class: 'link', onclick: () => A.openClip(c.id) }, c.name), h('span', { class: 'grow muted' }, `${c.media.width}×${c.media.height}, ${(c.media.fps[0] / c.media.fps[1]).toFixed(2)} fps, ${c.media.codec.toUpperCase()}`), tag(r.sync.clips[c.id].level)),
+    f.clips.map(c => h('div', { class: 'box' + (c.id === A.clip?.id ? ' on' : '') }, h('div', { class: 'row' }, h('button', { class: 'link', onclick: () => A.openClip(c.id) }, c.name), h('span', { class: 'grow muted' }, `${c.media.width}×${c.media.height}, ${(c.media.fps[0] / c.media.fps[1]).toFixed(2)} fps, ${c.media.codec.toUpperCase()}`), tag(r.sync.clips[c.id].level),
+        h('button', { title: 'Take this clip out of the flight (the file isn’t touched)', 'aria-label': `Take ${c.name} out of the flight`, onclick: e => {
+          if (confirm(`Take ${c.name} out of “${f.name}”? Its clock mark is lost. The video file isn’t touched, and Look for clips again brings it back.`)) busy(e.target, async () => A.update(await api(`flight/${f.id}/clips/${c.id}`, null, 'DELETE')));
+        } }, '×')),
       c.missing && h('p', { style: 'color:var(--alert)' }, 'The video file isn’t there.'))),
+    h('div', { class: 'row' }, h('button', { title: 'Read the flight’s folder again: changed videos are read again, and videos in no flight are added', onclick: e => busy(e.target, async () => {
+      const st = await api(`flight/${f.id}/reload`, {}), g = st.reloaded; A.update(st);
+      const said = [g.added.length && `Added ${g.added.join(', ')}.`, g.changed.length && `Read again: ${g.changed.join(', ')}.`, g.missing.length && `Not there: ${g.missing.join(', ')}.`].filter(Boolean);
+      toast(said.length ? said.join(' ') + (g.added.length ? ' Check the log and time zone in Sync (Match again).' : '') : 'Nothing has changed in the flight’s folder.');
+    }) }, 'Look for clips again')),
     heightSection(A),
-    h('h3', {}, 'Export'),
-    h('p', {}, 'One row per whole UTC second: time, frame, and the camera’s position, height and direction.'),
-    h('a', { class: 'btn', href: `/api/flight/${f.id}/frames.csv?step=1`, download: '' }, 'Export frame table (CSV)'),
     h('h3', {}, 'Notes'), h('textarea', { rows: 3, style: 'width:100%', 'aria-label': 'Notes', onchange: e => save({ notes: e.target.value }) }, f.notes),
     h('p', { style: 'margin-top:14px' }, h('button', { class: 'danger', onclick: e => { if (confirm(`Remove “${f.name}” from this project? Its clock marks and settings are lost. The video and log files aren’t touched.`)) busy(e.target, async () => A.update(await api('flight/' + f.id, null, 'DELETE'))); } }, 'Remove flight'))];
 }
@@ -82,6 +91,8 @@ export function syncTab(A) {
       h('div', { class: 'field' }, h('span', {}, 'Move by hand (s)'), h('input', { type: 'number', step: '0.1', value: String(f.log_nudge_s), onchange: e => busy(e.target, async () => A.update(await api('flight/' + f.id, { log_nudge_s: e.target.value || 0 }, 'PATCH'))) }))) :
       h('p', { class: 'muted' }, 'This flight has no log.'),
     r.log && motionBox(A),
+    h('h3', {}, 'Survey vessel'),
+    vesselBox(A),
     h('div', { class: 'field' }, h('span', {}, 'Local time'), h('select', { onchange: e => busy(e.target, async () => A.update(await api('flight/' + f.id, { tz_h: +e.target.value }, 'PATCH'))) },
       Array.from({ length: 53 }, (_, i) => -12 + i / 2).map(z => h('option', { value: String(z), selected: z === f.tz_h }, zone(z))))),
     h('p', { class: 'muted' }, 'Local time is the zone the camera’s SRT is written in.')];
@@ -104,11 +115,49 @@ function logFiles(A) {
     } },
     h('option', { value: '' }, 'None'),
     (ready ? list : f[key] ? [{ path: f[key].path, start: null }] : []).map(g => h('option', { value: g.path, selected: g.path === f[key]?.path }, g.start == null ? g.path : label(g))));
+  const again = e => busy(e.target, async () => {
+    const s = await api(`flight/${f.id}/rematch`), box = e.target.closest('.box').querySelector('.rematch');
+    const same = s.log?.path === f.log?.path && s.lidar?.path === f.lidar?.path && s.vessel?.path === f.vessel?.path && s.tz_h === f.tz_h && s.created_is_local === f.created_is_local;
+    box.replaceChildren(h('div', { class: 'box' }, same ? h('p', {}, 'The clips suggest the same log and time zone.' + (s.match_note ? ' Check: ' + s.match_note : '')) : [
+      h('p', {}, `The clips as they are now suggest: log ${s.log ? s.log.path.split('/').pop() : 'none'}, lidar log ${s.lidar ? s.lidar.path.split('/').pop() : 'none'}, vessel track ${s.vessel ? s.vessel.path.split('/').pop() : 'none'}, local time ${zone(s.tz_h)}.`),
+      s.match_note && h('p', { class: 'note' }, 'Check: ' + s.match_note),
+      h('button', { class: 'primary', onclick: e2 => busy(e2.target, async () => { A.update(await api('flight/' + f.id, { log: s.log?.path || null, lidar: s.lidar?.path || null, vessel: s.vessel?.path || null, tz_h: s.tz_h, created_is_local: s.created_is_local, match_note: s.match_note }, 'PATCH')); delete files[f.id]; }) }, 'Use these')]));
+  });
   return h('div', { class: 'box' },
     f.match_note && h('p', { class: 'note' }, 'Check: ' + f.match_note),
     h('div', { class: 'field' }, h('span', {}, 'Flight log'), choose('log', ready ? got.logs : [], 'Flight log file'),
-      h('span', {}, 'Lidar log'), choose('lidar', ready ? got.lidars : [], 'Lidar log file')),
+      h('span', {}, 'Lidar log'), choose('lidar', ready ? got.lidars : [], 'Lidar log file'),
+      h('span', {}, 'Vessel track'), choose('vessel', ready ? got.vessels : [], 'Vessel track file')),
+    h('div', { class: 'row' }, h('button', { title: 'Match the clips to a log and time zone again, as when they were found', onclick: again }, 'Match again')), h('div', { class: 'rematch' }),
     h('p', { class: 'muted' }, ready ? 'Logs that overlap this flight’s clips come first. Changing the log clears the match to the picture’s movement and the nudge below.' : 'Looking for logs in the data folder…'));
+}
+
+/** The survey vessel's track: which file, its clock, how often it has a fix, and the check at takeoff and landing. */
+function vesselBox(A) {
+  const f = A.flight, V = f.resolved.vessel;
+  if (!f.vessel) return h('p', { class: 'muted' }, 'No vessel track. Choose one above (survey software CSVs with TrkTime, TrkLatitude and TrkLongitude are found when the data folder is searched).');
+  if (!V) return h('p', { class: 'note' }, 'The vessel track couldn’t be read. See the problems above.');
+  const set = (v, el) => busy(el, async () => A.update(await api('flight/' + f.id, { vessel_offset_s: v }, 'PATCH')));
+  const zoneText = V.zone_source === 'column' ? `${zone(V.zone_h)}, from its time column (“${V.time_column}”)` : V.zone_source === 'times' ? `${zone(V.zone_h)}, written in its times` : 'UTC (it doesn’t say)';
+  const L = V.launch, m = x => x == null ? '–' : fmt.dist(x, 1);
+  return h('div', { class: 'box' },
+    h('p', {}, `A fix every ${num(V.step_s, 0)} s; ${V.fixes_in_flight ?? 0} during the flight. Times read as ${zoneText}.`),
+    (V.notes || []).map(n => h('p', { class: 'note' }, n)),
+    !V.covers && h('p', { class: 'note' }, 'The track doesn’t cover this flight’s time.'),
+    V.gap_in_flight && h('p', { class: 'note' }, 'The track has a gap during the flight: the vessel’s position isn’t known there.'),
+    h('div', { class: 'field' }, h('span', {}, 'Clock correction (s)'), h('input', { type: 'number', step: '1', value: String(V.offset_s || 0), 'aria-label': 'Vessel clock correction in seconds',
+      title: 'Seconds to add to the vessel’s times', onchange: e => set(e.target.value || 0, e.target) })),
+    L && [h('h4', {}, 'Takeoff and landing'),
+      h('p', { class: 'muted' }, 'The drone takes off from the vessel and lands on it, so there its GPS should be near the vessel’s track: as far as the launch spot is from the vessel’s GPS antenna. Where along the track it comes closest suggests the vessel’s clock, if the vessel was moving (along the track, the antenna’s offset also looks like a clock error).'),
+      h('table', { class: 'kv' }, h('tr', {}, ['', 'From the vessel’s GPS', 'Closest along its track', 'Vessel clock'].map(x => h('th', {}, x))),
+        L.points.map(p => h('tr', {}, h('td', {}, p.what === 'takeoff' ? 'Takeoff' : 'Landing'),
+          h('td', {}, p.distance_m == null ? 'no vessel position' : `${m(p.distance_m)} at ${num(p.bearing_deg, 0)}°`),
+          h('td', {}, m(p.closest_m)), h('td', { title: p.clock_note || '' }, p.clock_s == null ? h('span', { class: 'muted' }, p.clock_note ? 'not known' : '–') : `${p.clock_s > 0 ? '+' : ''}${num(p.clock_s, 1)} s`)))),
+      L.points.some(p => p.clock_note) && h('p', { class: 'muted' }, L.points.map(p => p.clock_note).filter(Boolean)[0]),
+      L.note && h('p', { class: 'note' }, L.note),
+      L.suggested_offset_s != null && Math.abs(L.suggested_offset_s) >= 1 && h('div', { class: 'row' },
+        h('span', { class: 'grow' }, `Both suggest correcting the vessel’s clock by ${L.suggested_offset_s > 0 ? '+' : ''}${num(L.suggested_offset_s, 1)} s.`),
+        h('button', { onclick: e => set((V.offset_s || 0) + L.suggested_offset_s, e.target) }, 'Apply'))]);
 }
 
 /** Timing the log by the picture's movement: start it, watch it, see how it came out. */
@@ -125,16 +174,25 @@ function motionBox(A) {
 }
 
 export function cameraTab(A) {
-  const f = A.flight, r = f.resolved, P = A.state.platforms[f.platform], cur = { ...P.camera, ...(f.camera || {}) };
+  const f = A.flight, r = f.resolved, P = A.state.platforms[f.platform], own = f.camera || {}, cur = { ...P.camera, ...own };
   const save = (c, el) => busy(el, async () => A.update(await api('flight/' + f.id, c, 'PATCH')));
-  const field = (k, label, step) => [h('span', {}, label), h('input', { type: 'number', step, value: String(cur[k]), onchange: e => save({ camera: { ...cur, [k]: e.target.value } }, e.target) })];
-  const fov = 2 * Math.atan(cur.sensor_width_mm * cur.used_width / 2 / cur.focal_mm) * 180 / Math.PI;
+  const set = (k, v, el) => { const c = { ...own }; if (v === '' || v == null) delete c[k]; else c[k] = v; save({ camera: Object.keys(c).length ? c : null }, el); };
+  const by = P.camera.used_width_by_fps, auto = by && own.used_width == null;
+  const clip = A.clip || f.clips[0], fps = clip ? clip.media.fps[0] / clip.media.fps[1] : null;
+  const used = auto && fps != null ? (by.find(([top]) => fps < top) || by.at(-1))[1] : cur.used_width;
+  const field = (k, label, step) => [h('span', {}, label), h('input', { type: 'number', step, value: String(cur[k]), onchange: e => set(k, e.target.value, e.target) })];
+  const fov = 2 * Math.atan(cur.sensor_width_mm * used / 2 / cur.focal_mm) * 180 / Math.PI;
+  const rule = by ? by.map(([top, w], i) => `${w} ${i ? `above ${by[i - 1][0] - 1} fps` : `up to ${top - 1} fps`}`).join(', ') : '';
   return [
     h('h2', {}, 'Lens and sensor'),
-    h('div', { class: 'field' }, field('focal_mm', 'Focal length (mm)', '0.01'), field('sensor_width_mm', 'Sensor width (mm)', '0.01'), field('used_width', 'Share of width used', '0.001'),
-      h('span', {}, 'Distortion'), h('input', { type: 'text', value: cur.dist.join(', '), title: 'k1, k2, p1, p2, k3', onchange: e => save({ camera: { ...cur, dist: e.target.value.split(/[,\s]+/).filter(Boolean) } }, e.target) })),
-    h('p', {}, `Horizontal field of view: ${fov.toFixed(1)}°. At 30 m, the picture is ${(60 * Math.tan(fov * Math.PI / 360)).toFixed(1)} m wide.`),
-    h('p', { class: 'muted' }, f.camera ? 'Changed for this flight.' : P.camera_note),
+    h('div', { class: 'field' }, field('focal_mm', 'Focal length (mm)', '0.01'), field('sensor_width_mm', 'Sensor width (mm)', '0.01'),
+      h('span', {}, 'Share of width used'), h('input', { type: 'number', step: '0.001', value: auto ? '' : String(cur.used_width), placeholder: auto ? `by frame rate: ${used}` : '',
+        title: by ? `Leave empty to choose it by each clip’s frame rate: ${rule}` : '', onchange: e => set('used_width', e.target.value, e.target) }),
+      h('span', {}, 'Distortion'), h('input', { type: 'text', value: cur.dist.join(', '), title: 'k1, k2, p1, p2, k3', onchange: e => set('dist', e.target.value.split(/[,\s]+/).filter(Boolean), e.target) })),
+    by ? h('p', {}, auto ? `The share of width used is chosen by each clip’s frame rate (${rule}). ` : 'The share of width used is set for this flight, for every clip. Empty it to choose it by frame rate again. ',
+      clip ? `${clip.name}: ${clip.media.width}×${clip.media.height} at ${num(fps, 2)} fps, so ${used}.` : '') : null,
+    h('p', {}, `Horizontal field of view${clip ? ` for ${clip.name}` : ''}: ${fov.toFixed(1)}°. At 30 m, the picture is ${(60 * Math.tan(fov * Math.PI / 360)).toFixed(1)} m wide.`),
+    h('p', { class: 'muted' }, f.camera ? `Changed for this flight: ${Object.keys(own).map(k => ({ focal_mm: 'focal length', sensor_width_mm: 'sensor width', used_width: 'share of width', dist: 'distortion' }[k] || k)).join(', ')}.` : P.camera_note),
     f.camera && h('button', { onclick: e => save({ camera: null }, e.target) }, 'Restore the platform’s values'),
     h('h2', { style: 'margin-top:20px' }, 'Heading'),
     h('div', { class: 'field' }, h('span', {}, 'The log’s heading is'), h('select', { onchange: e => save({ heading_ref: e.target.value || null }) },
@@ -159,15 +217,28 @@ function headingCheck(A) {
 }
 
 /** How the lines with a known length measured, for this flight. */
+/** How far the flight's calibration measurements are from their known lengths, on average; `off` past 5%. */
+export const CAL_LIMIT = 5;
+export function calCheck(A) {
+  const got = (A.ann?.meas?.list || []).filter(x => x.kind === 'calibration' && x.known_m && x.length_m != null && x.error_pct != null);
+  if (!got.length) return null;
+  const mean = got.reduce((a, x) => a + x.error_pct, 0) / got.length;
+  return { n: got.length, mean, off: Math.abs(mean) > CAL_LIMIT };
+}
+/** The warning shown on a flight whose calibration measurements are well off. */
+export function calWarning(A) {
+  const c = calCheck(A); if (!c?.off) return null;
+  return h('div', { class: 'box warn' }, h('p', {}, `Calibration objects measure ${num(Math.abs(c.mean), 1)}% ${c.mean > 0 ? 'too long' : 'too short'} on average (${c.n} measurement${c.n > 1 ? 's' : ''}). Lengths and widths in this flight are likely off by about as much. Check the camera height and the lens values in Setup › Camera, especially the share of the sensor’s width used.`));
+}
 function calibration(A) {
-  const got = (A.ann?.items || []).filter(x => x.known_m && x.length_m != null);
+  const got = (A.ann?.meas?.list || []).filter(x => x.kind === 'calibration' && x.known_m && x.length_m != null);
   const head = h('h3', {}, 'Calibration');
-  if (!got.length) return [head, h('p', { class: 'muted' }, 'Draw a Calibration rod line (in Annotate) on frames that show the rod, ideally near the middle of the picture and looking straight down. Each one shows how far off the measured length is.')];
+  if (!got.length) return [head, h('p', { class: 'muted' }, 'Measure the calibration rod in Annotate › Calibration on frames that show it, ideally near the middle of the picture and looking straight down. Each one shows how far off the measured length is.')];
   const e = got.map(x => x.error_pct), mean = e.reduce((a, b) => a + b, 0) / e.length, sd = Math.sqrt(e.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, e.length - 1));
   return [head, h('p', {}, `${got.length} measurement${got.length > 1 ? 's' : ''} of a ${got[0].known_m} m object: lengths are ${num(Math.abs(mean), 1)}% ${mean > 0 ? 'too long' : 'too short'} on average${got.length > 1 ? ` (spread ${num(sd, 1)}%)` : ''}.`),
-    Math.abs(mean) > 3 && h('p', { style: 'color:var(--alert)' }, 'That is more than 3%. Check the camera height, and the lens values above.'),
+    Math.abs(mean) > CAL_LIMIT && h('p', { style: 'color:var(--alert)' }, `That is more than ${CAL_LIMIT}%. Check the camera height, and the lens values above.`),
     h('table', {}, h('tr', {}, h('th', {}, fmt.zoneShort()), h('th', {}, 'Measured'), h('th', {}, 'Off by'), h('th', {}, 'Height')),
-      got.map(x => h('tr', { style: 'cursor:pointer', onclick: () => A.ann.go(x) }, h('td', { class: 'mono' }, fmt.time(x.utc)), h('td', {}, fmt.dist(x.length_m, 3)), h('td', {}, num(x.error_pct, 1) + '%'), h('td', {}, fmt.alt(x.camera_height)))))];
+      got.map(x => h('tr', { style: 'cursor:pointer', onclick: () => A.ann.go({ meas: x }, true) }, h('td', { class: 'mono' }, fmt.time(x.utc)), h('td', {}, fmt.dist(x.length_m, 3)), h('td', {}, num(x.error_pct, 1) + '%'), h('td', {}, fmt.alt(x.camera?.altitude_m)))))];
 }
 
 /** This computer's settings: who is annotating, how to step, what to show, and the layout. */
@@ -189,12 +260,15 @@ export function generalTab(A) {
       h('span', {}, 'Map background'), h('select', { onchange: e => { ui.map_base = e.target.value; A.map.base(ui.map_base); save(); } },
         [['land', 'Coastline (works offline)'], ['ocean', 'Esri Ocean (needs internet)']].map(([k, n]) => h('option', { value: k, selected: k === ui.map_base }, n)))),
     h('p', { class: 'muted' }, 'What the video shows (annotations, widths, events, follow steps, the track of nearby positions, labels) is chosen with Layers ▾ above the video, and the picture is adjusted with Picture ▾. The keys are under Shortcuts.'),
+    h('label', { class: 'row', style: 'margin-top:8px' }, h('input', { type: 'checkbox', checked: ui.lossless_measure !== false, 'aria-label': 'Lossless frames while measuring',
+      onchange: e => { ui.lossless_measure = e.target.checked; save(); A.side(); } }), 'Lossless frames while measuring'),
+    h('p', { class: 'muted' }, 'Paused frames are normally sent as JPEG, quick to step through. On Body Condition and Calibration they are sent as lossless PNG instead: every pixel as the original has it, for placing points and edges, a little slower to step on 4K video.'),
     A.state.project && calibrationSetting(A),
     h('h3', {}, 'Units'),
-    h('div', { class: 'field' }, [['speed', 'Speed'], ['alt', 'Altitude'], ['dist', 'Distance'], ['pos', 'Position'], ['time', 'Time of day']].flatMap(([k, n]) => [h('span', {}, n),
+    h('div', { class: 'field' }, [['speed', 'Speed'], ['alt', 'Altitude'], ['dist', 'Short distance'], ['far', 'Long distance'], ['pos', 'Position'], ['time', 'Time of day']].flatMap(([k, n]) => [h('span', {}, n),
       h('select', { 'aria-label': n, onchange: e => { ui.units = { ...DEFAULT_UNITS, ...(ui.units || {}), [k]: e.target.value }; save(); A.uiChanged(); } },
         Object.entries(UNIT_CHOICES[k]).map(([v, label]) => h('option', { value: v, selected: v === ({ ...DEFAULT_UNITS, ...(ui.units || {}) })[k] }, label)))])),
-    h('p', { class: 'muted' }, 'For the screen only. Times say which zone they are in, and exports are always in UTC and meters.'),
+    h('p', { class: 'muted' }, 'Short distances are the animal’s lengths and widths, and other measurements; long distances are the vessel’s, and the map’s ruler and grid. For the screen only. Times say which zone they are in, and exports are always in UTC and meters.'),
     h('h3', {}, 'Timeline shows'),
     h('div', { class: 'checks' }, A.timeline.feeds().map(f => h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: ui.feeds[f.id] ?? !f.off,
       onchange: e => { ui.feeds[f.id] = e.target.checked; A.timeline.draw(); save(); } }), f.label))),
@@ -233,29 +307,70 @@ export function shortcutsTab(A) {
     ['4', 'Place an approximate position (far off, or no part can be made out): then click. Not used for speed'], ['5', 'Place an other point, by its name: then click'], ['H', 'Draw the heading line down the midline: head end first, then the other end'],
     ...beh, ['N', 'Note for this step'], ['Enter', 'Save this step and go to the next'], ['Backspace', 'Previous step'],
     ['] [', 'Page forward or back through the steps without changing them (also Page Down, Page Up; with Shift, 10 steps)'], ['Home End', 'First step, last step marked'], ['Delete', 'Remove the selected mark (click a mark to select it)']];
-  const meas = [['W', 'Body condition: rostrum tip, points down the midline, fluke notch; then landmarks, widths and grades'], ['K', 'Head length: rostrum tip, then blowholes'],
-    ['E', 'Other measurement, by its name'], ['C', 'Calibration object (the one chosen)'], ['Enter', 'Finish the midline, or go on to the next part'],
-    ['1–6', 'While on landmarks: blowholes, left eye, right eye, peduncle, right fluke tip, left fluke tip; then click'],
+  const meas = [['W', 'New body condition measurement: landmarks, then the midline, widths (heights from the side), grades and background'], ['Enter', 'Go on to the next part (the midline is made from the landmarks)'],
+    ['1–8', 'While on landmarks: rostrum tip, blowholes, left eye, right eye, insertion, fluke notch, left fluke tip, right fluke tip; then click'],
+    ['M', 'While on widths: mirror the selected width, or all widths if none is selected'],
+    ['Click, X', 'While on Midline or Background: click to add a point, X or Delete to take out the one picked'],
     ['X', 'Skip the landmark asked for, or the selected width (or click the small × beside a width)'], ['1 2 3', 'While grading: good, medium, poor for the attribute asked'], ['Delete', 'Delete the selected measurement']];
-  return [h('h2', {}, 'Shortcuts'), table(keys), h('h3', {}, 'Annotate › Follow'), table(follow), h('h3', {}, 'Annotate › Measure'), table(meas),
-    h('p', { class: 'muted' }, 'Behaviour keys and colors are set in Settings › Annotations. The ← → step is set in General.')];
+  const cal = [['C', 'Measure the calibration object chosen: click one end, then the other']];
+  const exp = [['I', 'Start the clip at the frame on screen (or drag its start bar on the timeline)'], ['O', 'End the clip at the frame on screen (or drag its end bar)']];
+  return [h('h2', {}, 'Shortcuts'), table(keys), h('h3', {}, 'Annotate › Follow'), table(follow), h('h3', {}, 'Annotate › Body Condition'), table(meas), h('h3', {}, 'Annotate › Calibration'), table(cal), h('h3', {}, 'Export'), table(exp),
+    h('p', { class: 'muted' }, 'Behavior keys and colors are set in Settings › Annotations. The ← → step is set in General.')];
 }
 
 /** What this program is, what it runs on, and where it keeps things. */
 export function aboutTab(A) {
-  const app = A.state.app, more = h('div', {}, h('p', { class: 'muted' }, 'Looking…'));
+  const app = A.state.app, paths = h('div', {}, h('p', { class: 'muted' }, 'Looking…')), more = h('div', {});
   const folder = (which, path) => path ? h('button', { class: 'link mono wrap', title: 'Show in the file browser', onclick: e => busy(e.target, () => api('reveal', { which })) }, path) : '–';
-  api('about').then(a => more.replaceChildren(
-    h('h3', {}, 'Environment'),
-    h('table', {}, [['Computer', a.os], ['Python', a.python], ...Object.entries(a.packages)].map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'mono' }, v || '–')))),
-    h('p', { class: 'muted' }, 'Also Leaflet (BSD-2), three.js (MIT), topojson-client (ISC), and Natural Earth coastlines via world-atlas (ISC). The World Magnetic Model is from NOAA and the British Geological Survey.'),
-    h('h3', {}, 'File Paths'),
-    h('table', {}, [['This project', 'project', a.project_dir], ['Data folder', 'data', a.data_dir], ['Settings', 'settings', a.settings_dir], ['Playback copies', 'cache', a.cache_dir]]
-      .map(([k, w, v]) => h('tr', {}, h('td', {}, k), h('td', {}, folder(w, v))))),
-    h('p', { class: 'muted' }, 'Click a path to open it in the file browser.'))).catch(() => {});
+  api('about').then(a => {
+    paths.replaceChildren(
+      h('table', {}, [['This project', 'project', a.project_dir], ['Data folder', 'data', a.data_dir], ['Projects', 'projects', A.state.projects_dir], ['Settings', 'settings', a.settings_dir],
+        ['Log file', 'logs', a.log_file], ['Playback copies', 'cache', a.cache_dir]]
+        .map(([k, w, v]) => h('tr', {}, h('td', {}, k), h('td', {}, folder(w, v))))),
+      h('p', { class: 'muted' }, 'Click a path to open it in the file browser. The log file records what was done and any errors, for finding the cause of a problem.'),
+      h('div', { class: 'row' }, h('button', { onclick: e => busy(e.target, async () => { const r = await saveFile(A, 'diagnostics', {}, 'Save the diagnostics in'); if (r) shown(r.path, 'Saved'); }) }, 'Save diagnostics…'),
+        h('span', { class: 'muted grow' }, 'A zip to send with a bug report: the log files, this computer’s settings, the program’s and packages’ versions, the project’s settings file and the names and sizes of the files in its folders. No videos, logs’ contents or annotations.')));
+    more.replaceChildren(
+      h('h3', {}, 'Environment'),
+      h('table', {}, [['Computer', a.os], ['Python', a.python], ...Object.entries(a.packages)].map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'mono' }, v || '–')))),
+      h('p', { class: 'muted' }, 'Also Leaflet (BSD-2), three.js (MIT), topojson-client (ISC), and Natural Earth coastlines via world-atlas (ISC). The World Magnetic Model is from NOAA and the British Geological Survey.'));
+  }).catch(() => {});
   return [
-    h('h2', {}, `${app.name} ${app.version}`), h('p', {}, app.tagline + '.'),
+    h('h2', {}, 'File Paths'), paths,
+    h('h2', { style: 'margin-top:18px' }, `${app.name} ${app.version}`), h('p', {}, app.tagline + '.'),
     h('p', { class: 'muted' }, `${app.name} is a working title. Free software under the GNU General Public License, version 3 or later.`),
+    h('p', {}, 'How to use it: ', h('button', { class: 'link', onclick: () => A.goPage('guide') }, 'Settings › Guide'), '.'),
+    changelog(A),
     more,
   ];
+}
+
+/** Export: everything that leaves the program, for the flight open. Always in UTC and SI units. */
+export function exportTab(A) {
+  const f = A.flight, save = (path, n) => e => busy(e.target, async () => {
+    const r = await saveFile(A, `flight/${f.id}/${path}`, {}, `Save ${n.toLowerCase()} in`); if (r) shown(r.path, 'Saved');
+  });
+  const csv = (w, n, what) => h('tr', {}, h('td', {}, h('button', { onclick: save(`${w}.csv`, n) }, n + '…')), h('td', { class: 'muted' }, what));
+  return [
+    h('h2', {}, `Export ${f.name}`),
+    h('div', { class: 'box' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Everything, with frames'),
+      h('button', { class: 'primary', onclick: e => busy(e.target, async () => {
+        const folder = await whereTo(A, 'Export into'); if (!folder) return;
+        const r = await api(`flight/${f.id}/export`, { open: true, folder }); toast(`Exported to ${r.folder}`); }) }, 'Export…')),
+      h('p', { class: 'muted' }, 'A new folder in the folder you choose, opened when it’s done: follows, steps, behaviors and measurements in detail (every point in pixels and meters, widths, body condition, grades), and for each measurement the frame at full resolution with its camera details in its metadata, and the same with the measurement drawn on it.'),
+      h('button', { onclick: e => busy(e.target, () => api('reveal', { which: 'export' })) }, 'Show the last export')),
+    ...frameAndClip(A),
+    h('h3', {}, 'Tables (CSV)'),
+    h('table', { class: 'kv exports' },
+      csv('steps', 'Steps', 'One row per follow step: state, positions, heading, speed, behaviors.'),
+      csv('follows', 'Follows', 'One row per follow, with its summary metrics.'),
+      csv('surfacings', 'Surfacings and dives', 'Each surfacing and dive, with how long it lasted.'),
+      csv('behaviors', 'Behaviors', 'One row per behavior.'),
+      csv('measurements', 'Measurements', 'One row per measurement: lengths, landmarks, body condition and grades.'),
+      csv('widths', 'Widths', 'One row per width of each body condition measurement.'),
+      f.vessel && csv('vessel', 'Vessel', 'The survey vessel every second: position, uncertainty, and distance, bearings, speed and course relative to the drone.'),
+      csv('all', 'All annotations', 'Steps, behaviors and measurements in one list, in time order.'),
+      h('tr', {}, h('td', {}, h('button', { onclick: save('frames.csv?step=1', 'Frame table') }, 'Frame table…')),
+        h('td', { class: 'muted' }, 'One row per whole UTC second: time, frame, and the camera’s position, height and direction.'))),
+    h('p', { class: 'muted' }, 'Exports are always in UTC and SI units (meters, seconds, degrees), whatever the screen shows.')];
 }

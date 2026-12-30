@@ -1,14 +1,18 @@
 [project]
 name = "drone-image-annotator"      # packaging only; the name people see is in app/branding.py
-dynamic = ["version"]
-requires-python = ">=3.10"
+dynamic = ["version", "dependencies"]
+requires-python = ">=3.10,<3.15"     # also in app/__init__.py (PYTHON_TESTED), the start files (PY_OK) and the README
 license = {text = "GPL-3.0-or-later"}
 
 [tool.setuptools.dynamic]
 version = {attr = "app.__version__"}
+dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["web/**/*", "platforms/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

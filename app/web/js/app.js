@@ -5,27 +5,35 @@ import { Timeline } from './timeline.js';
 import { MapView } from './mapview.js';
 import { Map3D, loadThree } from './map3d.js';
 import { logPose } from './util.js';
-import { pickFolder } from './dialogs.js';
-import { projectTab, projectsPanel } from './project.js';
-import { flightTab, syncTab, cameraTab, generalTab, shortcutsTab, aboutTab } from './side.js';
+import { projectTab, savedTab } from './project.js';
+import { flightTab, syncTab, cameraTab, generalTab, shortcutsTab, aboutTab, exportTab } from './side.js';
 import { Annotate, LAYERS, DEFAULT_LAYERS } from './annotate.js';
 import { Layout, PANES, DEFAULT_UI, geom } from './layout.js';
+import { saveFrame, setCut, clipKey } from './clipexport.js';
+import { vesselFeeds } from './vesselview.js';
+import { guideTab } from './guide.js';
 
 // The Tools pane's tabs. Setup and Settings have tabs of their own; each page has a name of its own (A.page).
 const TABS = {
-  project: { name: 'Project', pages: { project: ['Project', projectTab] } },
+  project: { name: 'Project', pages: { project: ['Current', projectTab], saved: ['Saved', savedTab] } },
   setup: { name: 'Setup', pages: { flight: ['Flight', flightTab], sync: ['Sync', syncTab], camera: ['Camera', cameraTab] } },
-  annotate: { name: 'Annotate', pages: { follow: ['Follow', A => A.ann.fol.tab()], measure: ['Measure', A => A.ann.meas.tab()] } },
-  data: { name: 'Data', pages: { follows: ['Follows', A => A.ann.tableTab()], behaviors: ['Behaviors', A => A.ann.tableTab()],
-    measurements: ['Measurements', A => A.ann.tableTab()], log: ['All', A => A.ann.tableTab()] } },
+  annotate: { name: 'Annotate', pages: { follow: ['Follow', A => A.ann.fol.tab()], measure: ['Body Condition', A => A.ann.meas.tab()], calibration: ['Calibration', A => A.ann.meas.calTab()] } },
   metrics: { name: 'Metrics', pages: { metrics: ['Metrics', A => A.ann.metricsTab()] } },
-  settings: { name: 'Settings', pages: { general: ['General', generalTab], shortcuts: ['Shortcuts', shortcutsTab], definitions: ['Annotations', A => A.ann.definitionsTab()] } },
+  export: { name: 'Export', pages: { export: ['Export', exportTab] } },
+  settings: { name: 'Settings', pages: { general: ['General', generalTab], shortcuts: ['Shortcuts', shortcutsTab], definitions: ['Annotations', A => A.ann.definitionsTab()], guide: ['Guide', guideTab] } },
   about: { name: 'About', pages: { about: ['About', aboutTab] } },
 };
 const PAGE_TAB = Object.fromEntries(Object.entries(TABS).flatMap(([t, x]) => Object.keys(x.pages).map(p => [p, t])));
-const NEED_FLIGHT = new Set(['flight', 'sync', 'camera', 'follow', 'measure', 'follows', 'behaviors', 'measurements', 'log', 'metrics']);
+const NEED_FLIGHT = new Set(['flight', 'sync', 'camera', 'follow', 'measure', 'calibration', 'metrics', 'export']);
 const only = new URLSearchParams(location.search).get('panel');
-const A = window.__app = { state: null, fid: null, cid: null, cursor: null, series: null, only: only in PANES ? only : null, ui: structuredClone(DEFAULT_UI) };
+const A = window.__app = { fid: null, cid: null, cursor: null, series: null, only: only in PANES ? only : null, ui: structuredClone(DEFAULT_UI) };
+// the program's state; with it come notices about files that had to be recovered, each shown once until dismissed
+const seenNotices = new Set();
+let state = null;
+Object.defineProperty(A, 'state', { get: () => state, set: st => {
+  state = st;
+  for (const m of st?.notices || []) if (!seenNotices.has(m)) { seenNotices.add(m); toast(m, true, true); }
+} });
 Object.defineProperties(A, {
   flight: { get: () => A.state?.project?.flights.find(f => f.id === A.fid) || null },
   clip: { get: () => A.flight?.clips.find(c => c.id === A.cid) || null },
@@ -93,13 +101,10 @@ function sendNav(v, playing, force = false) {
 }
 addEventListener('beforeunload', () => { if (A.only) A.sync.send('bye', { panel: A.only, geom: geom() }); });
 
-// ------------------------------------------------------------------ start screen
-/** With no project open: the projects on this computer and a new one, as in the Project tab. */
+// ------------------------------------------------------------------ a pane in its own window, with no project open
 function start() {
   document.title = A.state.app.name;
-  if (A.only) return $('#app').replaceChildren(h('p', { class: 'loading' }, 'No project is open in the main window.'));
-  $('#app').replaceChildren(h('main', { id: 'start' }, h('h1', {}, A.state.app.name), h('p', { class: 'muted' }, `${A.state.app.tagline}. Version ${A.state.app.version}`),
-    h('section', { class: 'card', style: 'margin-top:20px' }, h('h2', {}, 'Projects'), projectsPanel(A))));
+  $('#app').replaceChildren(h('p', { class: 'loading' }, 'No project is open in the main window.'));
 }
 
 // ------------------------------------------------------------------ workspace
@@ -111,6 +116,7 @@ function workspace() {
       header: [h('span', { class: 'ph-title' }, 'Video'), h('span', { class: 'ph-sub', id: 'view-sub' }), h('span', { class: 'grow' }),
         ctl('Layers ▾', 'Choose what shows on the video, paused and playing (L shows or hides them all)', e => layersMenu(e.currentTarget), { class: 'pb text', id: 'layers-btn' }),
         ctl('Picture ▾', 'Brightness, contrast, color and sharpness of the picture, to help see edges', e => pictureMenu(e.currentTarget), { class: 'pb text', id: 'picture-btn' }),
+        ctl('Save frame', 'Save the frame on screen as shown, at full resolution, with its camera details, into a folder you choose', e => busy(e.currentTarget, () => saveFrame(A)), { class: 'pb text' }),
         ctl('⤢ Fit panes', 'Resize the panes so the video fills its pane, with no black margins', () => A.layout.fitVideo(), { class: 'pb text' })],
       body: h('div', { class: 'pane-body col-body' }, h('div', { id: 'stage' }),
         h('div', { id: 'controls' },
@@ -138,6 +144,7 @@ function workspace() {
   A.viewer = new Viewer($('#stage'), { time: onTime, ended: playOn, landed: (v, quiet) => { if (!quiet) sendNav(v, false); }, cursor: p => { A.cursor = p; readout(); A.ann?.cursor(p); } });
   $('#stage').append(h('div', { class: 'zoombox' }, ctl('+', 'Zoom in (or scroll)', () => A.viewer.zoom(1.5)), ctl('−', 'Zoom out', () => A.viewer.zoom(1 / 1.5)), ctl('Fit', 'Fit the picture (double-click)', () => A.viewer.fit())));
   A.timeline = new Timeline($('#tl-body'), goUTC, (id, def) => A.ui.feeds[id] ?? def, it => A.ann.go(it, true));
+  A.timeline.oncut = c => setCut(A, c);
   A.map = new MapView($('#map'), goUTC, A.ui.map_base);
   A.map.m.on('dragstart', () => { if (A.ui.follow) { A.ui.follow = false; followShown(); A.saveUI(); } });
   followShown(); map3dShown();
@@ -173,12 +180,19 @@ function readoutShown() {
   const r = $('#readout'), b = $('#readout-btn'); if (!r) return;
   r.hidden = !A.ui.readout; b.setAttribute('aria-pressed', String(!!A.ui.readout));
 }
+/** A menu beside its button's rectangle r: below it, or above it where there's more room there (the timeline's, at the
+ *  bottom of the window); a long one scrolls. */
+function place(menu, r) {
+  const below = innerHeight - r.bottom - 12, above = r.top - 12, up = below < 320 && above > below;
+  Object.assign(menu.style, { position: 'fixed', right: `${Math.max(4, innerWidth - r.right)}px`, overflowY: 'auto', maxHeight: `${Math.max(120, up ? above : below)}px`,
+    ...(up ? { bottom: `${innerHeight - r.top + 4}px`, top: 'auto' } : { top: `${r.bottom + 4}px` }) });
+}
 /** A small menu under a button, closed by a click elsewhere. */
 function popMenu(btn, id, build) {
   const old = $('#' + id); if (old) { old.remove(); return null; }
   const menu = h('div', { id, class: 'menu', role: 'dialog' }); build(menu);
   const r = btn.getBoundingClientRect();
-  Object.assign(menu.style, { position: 'fixed', top: `${r.bottom + 4}px`, right: `${Math.max(4, innerWidth - r.right)}px` });
+  place(menu, r);
   document.body.append(menu);
   setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!menu.contains(e.target) && e.target !== btn) { menu.remove(); document.removeEventListener('pointerdown', off); } }));
   return menu;
@@ -206,7 +220,7 @@ function pictureMenu(btn) {
   popMenu(btn, 'picture-menu', menu => {
     const P = A.ui.picture ||= {}, out = {};
     const apply = () => { A.viewer.setPicture(P); A.saveUI(); $('#picture-btn')?.classList.toggle('on', A.viewer.adjusted); };
-    menu.append(h('p', {}, h('b', {}, 'Picture'), h('span', { class: 'muted' }, ' (on screen only: measurements and edge finding use the original)')),
+    menu.append(h('p', {}, h('b', {}, 'Picture'), h('span', { class: 'muted' }, ' (on screen only: measurements use the original. Midtones and sharpening show on paused frames, not while playing.)')),
       h('table', { class: 'layers' }, PICTURE.map(([k, n, lo, hi, step, dft, unit]) => { const v = P[k] ?? dft; out[k] = h('span', { class: 'mono' }, `${v}${unit}`);
         return h('tr', {}, h('td', {}, n), h('td', {}, h('input', { type: 'range', min: lo, max: hi, step, value: v, 'aria-label': n,
           oninput: e => { P[k] = +e.target.value; out[k].textContent = `${P[k]}${unit}`; apply(); } })), h('td', {}, out[k])); })),
@@ -216,24 +230,35 @@ function pictureMenu(btn) {
 }
 function feedsMenu(btn) {
   const old = $('#feeds-menu'); if (old) return old.remove();
+  let last = null;
   const menu = h('div', { id: 'feeds-menu', class: 'menu', role: 'menu' },
     h('p', { class: 'muted' }, 'Show on the timeline'),
-    A.timeline.feeds().map(f => h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: A.ui.feeds[f.id] ?? !f.off,
-      onchange: e => { A.ui.feeds[f.id] = e.target.checked; A.timeline.draw(); A.saveUI(); } }), f.label)));
+    A.timeline.feeds().flatMap(f => [f.group !== last && (last = f.group) ? h('h4', { class: 'menu-group' }, f.group) : null,
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: A.ui.feeds[f.id] ?? !f.off,
+        onchange: e => { A.ui.feeds[f.id] = e.target.checked; A.timeline.draw(); A.saveUI(); } }), f.label)]));
   const r = btn.getBoundingClientRect();
-  Object.assign(menu.style, { position: 'fixed', top: `${r.bottom + 4}px`, right: `${Math.max(4, innerWidth - r.right)}px` });
+  place(menu, r);
   document.body.append(menu);
   setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!menu.contains(e.target) && e.target !== btn) { menu.remove(); document.removeEventListener('pointerdown', off); } }));
 }
 
+/** The program's name and version, at the right of the header: a link to About. */
+const appName = () => h('button', { class: 'link appname', title: `About ${A.state.app.name}`, onclick: () => A.goPage('about') }, `${A.state.app.name} ${A.state.app.version}`);
 function bar() {
   const p = A.state.project;
+  if (!p) {                         // no project open: the Project tab has them
+    document.title = A.state.app.name;
+    $('#bar').replaceChildren(h('b', {}, A.state.app.name), h('span', { class: 'muted' }, `version ${A.state.app.version}`), h('div', { id: 'dock' }), h('span', { class: 'grow' }),
+      h('span', { class: 'muted' }, 'No project open: open or create one in Project › Saved.'), appName());
+    A.layout.dock(); const sub = $('#view-sub'); if (sub) sub.textContent = '';
+    return;
+  }
   if (!A.only) document.title = `${p.name} – ${A.state.app.name}`;
   $('#bar').replaceChildren(...[h('b', {}, p.name),
     p.flights.length ? h('select', { 'aria-label': 'Flight', onchange: e => openFlight(e.target.value) }, p.flights.map(f => h('option', { value: f.id, selected: f.id === A.fid }, f.name))) : null,
     A.flight && h('select', { 'aria-label': 'Clip', onchange: e => A.openClip(e.target.value) }, A.flight.clips.map(c => h('option', { value: c.id, selected: c.id === A.cid }, `${c.name} (${dur(c.media.duration)})`))),
     h('div', { id: 'dock' }), h('span', { class: 'grow' }),
-    p.root_missing && h('button', { class: 'danger', onclick: () => A.goPage('project') }, p.data_root ? 'Data folder is missing…' : 'Choose the data folder…')].filter(Boolean));
+    p.root_missing && h('button', { class: 'danger', onclick: () => A.goPage('project') }, p.data_root ? 'Data folder is missing…' : 'Choose the data folder…'), appName()].filter(Boolean));
   A.layout.dock();
   const sub = $('#view-sub'); if (sub) sub.textContent = A.clip ? `${A.flight.name} · ${A.clip.name}` : '';
 }
@@ -246,14 +271,16 @@ function side() {
   const inner = same ? Object.fromEntries([...body.querySelectorAll('[data-keep]')].map(el => [el.dataset.keep, el.scrollTop])) : {};
   const sub = Object.keys(pages).length > 1 ? h('div', { class: 'subtabs', role: 'tablist', 'aria-label': TABS[tab].name },
     Object.entries(pages).map(([k, [n]]) => h('button', { role: 'tab', 'aria-selected': String(k === page), onclick: () => A.goPage(k) }, n))) : null;
-  const content = A.flight || !NEED_FLIGHT.has(page) ? [pages[page][1](A)].flat(4).filter(Boolean) : [h('p', {}, 'Open the Project tab and press Find flights… to look through the data folder.')];
-  const isTable = ['follows', 'behaviors', 'measurements', 'log'].includes(page);
-  body.dataset.page = page; body.classList.toggle('table-page', isTable);
+  const content = A.flight || !NEED_FLIGHT.has(page) ? [pages[page][1](A)].flat(4).filter(Boolean)
+    : [h('p', {}, A.state.project ? 'Open the Project tab and press Find flights… to look through the data folder.' : 'Open or create a project in the Project tab.')];
+  body.dataset.page = page;
   body.replaceChildren(...[sub, ...content].filter(Boolean));
   body.scrollTop = same ? keep : 0;
   for (const el of body.querySelectorAll('[data-keep]')) if (el.dataset.keep in inner) el.scrollTop = inner[el.dataset.keep];
-  if (A.viewer) A.viewer.tool = page === 'measure' || (page === 'follow' && !!A.ann?.fol.active);
-  if (isTable) A.ann.renderTable();
+  if (A.viewer) {
+    A.viewer.tool = page === 'measure' || page === 'calibration' || (page === 'follow' && !!A.ann?.fol.active);
+    A.viewer.lossless = A.ui.lossless_measure !== false && (page === 'measure' || page === 'calibration');
+  }
 }
 A.side = side;
 A.uiChanged = () => uiChanged();
@@ -274,7 +301,7 @@ A.watchJobs = () => {
 };
 /** Annotations changed: the timeline and map show them too. */
 A.annChanged = () => {
-  A.timeline.setMarks(A.ann.events()); A.timeline.setPoints(A.ann.fol.feeds());
+  A.timeline.setMarks(A.ann.events()); A.timeline.setPoints([...A.ann.fol.feeds(), ...vesselFeeds(A)]);
   const m = A.ann.mapData(); A.map.setMarks(m.tracks, m.lines, m.events, it => A.ann.go(it, true), m.steps, m.behs);
   headings();
   if (A.page === 'camera') side();
@@ -290,7 +317,14 @@ A.update = async (st, { remote = false, quiet = false } = {}) => {
   if (st.project && A.fid && st.project.flights.some(f => f.id === A.fid && !f.resolved)) st = await api('state');   // from another window, open on another flight
   const had = A.state?.project?.folder; A.state = st;
   if (!A.only && !had && st.settings) takeUI(st.settings.ui);
-  if (!st.project) { A.fid = A.cid = null; A.viewer?.load(null); A.viewer = null; start(); }
+  if (!st.project) {               // no project open: the same window, with the Project tab to open or create one
+    want.fid = null; A.fid = A.cid = null;
+    if (A.only) { A.viewer?.load(null); A.viewer = null; start(); }
+    else {
+      if (!A.viewer || had) workspace();
+      A.viewer.load(null); A.ui.tab = 'project'; (A.ui.pages ||= {}).project = 'saved'; bar(); side(); await loadSeries(true); await A.ann.load(); readout();
+    }
+  }
   else {
     if (had !== st.project.folder || !A.viewer) { workspace(); A.fid = A.cid = null; }
     if (!A.flight) await openFlight(st.project.flights[0]?.id, null, remote);
@@ -307,6 +341,7 @@ async function loadSeries(fit) {
   if (id) try { s = await api(`flight/${id}/series`); } catch (e) { toast(e.message, true); }
   if (id !== A.fid) return;
   A.series = s; A.timeline.set(s, spans(), A.flight?.tz_h);
+  A.timeline.setMarks(A.ann.events()); A.timeline.setPoints([...A.ann.fol.feeds(), ...vesselFeeds(A)]);      // the vessel's lane and feeds come with the series
   const view = fit || !A.map.s ? null : [A.map.m.getCenter(), A.map.m.getZoom()];
   A.map.setFlight(s, spans()); if (view) A.map.m.setView(...view, { animate: false });
 }
@@ -315,8 +350,18 @@ async function openFlight(id, at = null, quiet = false) {
   if (id && !A.state.project.flights.find(f => f.id === id)?.resolved) A.state = await api('state');     // worked out on first opening
   A.fid = id || null; A.cid = at?.cid && A.flight?.clips.some(c => c.id === at.cid) ? at.cid : A.flight?.clips[0]?.id || null;
   A.ann.undos = []; A.ann.sel = null; A.ann.focus = null; A.ann.meas.done(); if (A.ann.fol.active) A.ann.fol.stop();
+  if (A.cut?.fid !== A.fid) setCut(A, null);       // a clip marked for export belongs to its flight
   bar(); side(); await loadSeries(true); await A.ann.load(); A.viewer.load(A.clip, at ? at.t + 0.0002 : 0, quiet); playNote(); if (!A.clip) readout();
   A.layout.autoFit();
+  prepare();
+}
+/** Playback copies for the flight's clips that need one (4K video with no small copy from the drone), made in the background
+ *  one after another, the clip on screen first, so Play is ready by the time it's wanted. */
+async function prepare() {
+  const f = A.flight; if (!f || A.only) return;
+  const need = f.clips.filter(c => !c.play.ready && c.play.progress == null && !c.play.error && !c.missing).sort((a, b) => (b.id === A.cid) - (a.id === A.cid));
+  for (const c of need) { const st = await api(`clip/${c.id}/proxy`, {}).catch(() => null); if (!st || A.flight?.id !== f.id) return; A.state = st; }
+  if (need.length) playNote();
 }
 A.openClip = (id, t = 0, quiet = false) => { A.cid = id; bar(); side(); A.layout.autoFit(); A.timeline.set(A.series, spans(), A.flight.tz_h); A.map.setFlight(A.series, spans()); A.viewer.load(A.clip, t, quiet); playNote(); };
 
@@ -328,7 +373,7 @@ function playNote() {
   if (c.play.ready || c.missing) return;
   const again = () => { poll = setTimeout(async () => { const st = await api('state').catch(() => null); if (!st || A.cid !== c.id) return; A.state = st; if (A.clip?.play.ready) { A.viewer.load(A.clip, A.viewer.t + 0.0002, true); toast('The playback copy is ready.'); } playNote(); }, 1500); };
   if (c.play.error) { b.title = 'The playback copy failed: ' + c.play.error; toast(b.title, true); return; }
-  if (c.play.progress != null) { b.textContent = Math.round(c.play.progress * 100) + '%'; b.title = 'Making a small copy for playing. Stepping works meanwhile.'; return again(); }
+  if (c.play.progress != null) { b.textContent = c.play.progress ? Math.round(c.play.progress * 100) + '%' : 'Waiting'; b.title = c.play.progress ? 'Making a small copy for playing. Stepping works meanwhile.' : 'Waiting for the copies of other clips to be made first. Stepping works meanwhile.'; return again(); }
   b.textContent = 'Play'; b.disabled = false; b.title = 'Make a small copy of this video for playing';
 }
 document.addEventListener('click', e => {        // a clip with no playback copy yet: Play makes one
@@ -377,6 +422,7 @@ async function stepFrame(by) {
     if (next) A.openClip(next.id, by > 0 ? 0 : next.media.duration - 0.001);
   }
 }
+A.goUTC = utc => goUTC(utc);
 const clipAt = utc => A.flight?.clips.find(x => { const u = A.utc0(x); return u != null && utc >= u && utc < u + x.media.duration; });
 function goUTC(utc) {
   const c = clipAt(utc);
@@ -386,7 +432,7 @@ function goUTC(utc) {
 function onTime(v) {
   const b = $('#play'); if (b && v.clip?.play.ready) b.textContent = v.playing ? 'Pause' : 'Play';
   const u = v.clip ? A.utc0(v.clip) : null, utc = u == null ? null : u + v.t;
-  A.timeline.at(utc);
+  A.timeline.at(utc); A.map.vesselAt(utc);
   $('#clock').textContent = utc == null ? '' : `${fmt.time(utc)} ${fmt.zoneShort()}`;
   A.ann.renderHere(); if (!v.playing) { A.ann.markTable(); headings(); }
   if (v.pose?.position) { (A.cams ??= {})[v.clip.id] = v.pose.cam; A.map.at(v.pose); }
@@ -416,7 +462,7 @@ function readout() {
 }
 document.addEventListener('keydown', e => {
   if (!A.viewer?.clip || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
-  if (A.ann.key(e)) { e.preventDefault(); return; }
+  if (clipKey(A, e) || A.ann.key(e)) { e.preventDefault(); return; }
   const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (mod && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return jump(e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 30 : 10); }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -424,5 +470,10 @@ document.addEventListener('keydown', e => {
   if (k) { e.preventDefault(); k(); }
 });
 
+/** An error in the page goes to the log file too (Settings folder › logs), for finding the cause of a problem. */
+let pageErrors = 0;
+const report = (message, stack) => { if (++pageErrors <= 50) api('log', { message: String(message).slice(0, 2000), stack: stack ? String(stack).slice(0, 4000) : null }).catch(() => {}); };
+window.addEventListener('error', e => report(`${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno}:${e.colno})`, e.error?.stack));
+window.addEventListener('unhandledrejection', e => report('Unhandled: ' + (e.reason?.message || e.reason), e.reason?.stack));
 api('state').then(st => { takeUI(st.settings?.ui); return A.update(st, { quiet: true }); })
   .catch(e => { console.error(e); $('#app').replaceChildren(h('p', { class: 'loading' }, 'The program isn’t answering. Is its window still open? ' + e.message)); });

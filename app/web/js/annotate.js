@@ -1,11 +1,12 @@
-// Annotating: the data of a flight's follows and measurements, drawing on the frame, undo, the Data tables,
-// Metrics, the definitions in Settings, and what the timeline and map show. The two tabs of Annotate are in
-// follow.js (Follow) and measure.js (Measure). Everything stored is pixels of the original frame plus the frame;
+// Annotating: the data of a flight's follows and measurements, drawing on the frame, undo, the step table's refresh,
+// Metrics, the definitions in Settings, and what the timeline and map show. Annotate's tabs are in
+// follow.js (Follow) and measure.js (Body Condition, Calibration). Everything stored is pixels of the original frame plus the frame;
 // the server works out the rest and sends it all back after each change.
 import { h, api, busy, toast, num, worldToPixel, MOD, fmt } from './util.js';
 import { drawGlyph, glyphEl } from './glyphs.js';
 import { Follows, STATES } from './follow.js';
 import { Measures } from './measure.js';
+import { vesselLane } from './vesselview.js';
 
 const HIT_PX = 10;
 const HOLD_S = 0.6;
@@ -13,7 +14,6 @@ const HOLD_S = 0.6;
 export const LAYERS = [['follow', 'Follow steps'], ['behaviors', 'Behaviors'], ['measurements', 'Measurements'], ['widths', 'Widths'], ['track', 'Track (nearby positions)'], ['labels', 'Labels']];
 export const DEFAULT_LAYERS = { on: true, pause: { follow: true, behaviors: true, measurements: true, widths: true, track: true, labels: true },
   play: { follow: true, behaviors: true, measurements: true, widths: false, track: false, labels: false } };
-const TABLES = ['follows', 'behaviors', 'measurements', 'log'];
 
 export class Annotate {
   constructor(A) {
@@ -28,7 +28,7 @@ export class Annotate {
   }
   get T() { return this.A.state.project.template; }
   get v() { return this.A.viewer; }
-  get mode() { return this.A.page === 'measure' ? 'measure' : this.A.page === 'follow' ? 'follow' : null; }
+  get mode() { return this.A.page === 'measure' || this.A.page === 'calibration' ? 'measure' : this.A.page === 'follow' ? 'follow' : null; }
   label(aid) { return this.animals.find(a => a.id === aid)?.label ?? '?'; }
 
   // ---------------------------------------------------------------- loading and saving
@@ -130,25 +130,14 @@ export class Annotate {
   }
   cursor(p) { this.hover = p; if (this.meas.cursorMoved() || this.fol.arm?.pts) this.v.draw(); }
 
-  // ---------------------------------------------------------------- the frame on screen as pixels, for finding edges
-  image() {
-    const b = this.v.bitmap; if (!b) return null;
-    if (this.imgFor === b) return this.img;
-    const c = new OffscreenCanvas(b.width, b.height), g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(b, 0, 0); this.imgFor = b;
-    const raw = g.getImageData(0, 0, b.width, b.height), k = b.width / this.v.size[0];
-    // The frame on screen is the original's, full size; if it ever comes smaller, positions are scaled to it.
-    this.img = k === 1 ? raw : { width: this.v.size[0], height: this.v.size[1], data: raw.data, scale: k, raw };
-    return this.img;
-  }
-
   // ---------------------------------------------------------------- drawing on the frame
-  /** Whether a layer of annotations shows on the video now (paused or playing). Something picked on the map, the timeline or
-   *  in a table (focus), or selected, always shows. */
+  /** Whether a layer of annotations shows on the video now (paused or playing). With annotations hidden (L) nothing does.
+   *  Otherwise something picked on the map, the timeline or in a table (focus), or selected, shows even if its layer is off. */
   show(layer, key = null) {
-    if (key && (key === this.focus || key === this.sel || key === `m:${this.meas.sel}`)) return true;
     const L = this.A.ui?.layers || DEFAULT_LAYERS, mode = this.v.playing ? 'play' : 'pause';
-    return L.on !== false && (L[mode]?.[layer] ?? DEFAULT_LAYERS[mode][layer]);
+    if (L.on === false) return false;                 // annotations hidden (L): nothing, picked or not
+    if (key && (key === this.focus || key === this.sel || key === `m:${this.meas.sel}`)) return true;
+    return L[mode]?.[layer] ?? DEFAULT_LAYERS[mode][layer];
   }
   draw(g, v) {
     const pose = this.v.pose, S = ([x, y]) => [v.x + x * v.s, v.y + y * v.s], trail = this.A.ui?.trail_s ?? 15, playing = this.v.playing;
@@ -170,7 +159,7 @@ export class Annotate {
     }
     this.meas.draw(g, v, S, text, show, list => this.recent(list));
     this.fol.draw(g, v, S, text, show);
-    // behaviours at this frame (or in the last moment while playing), in the corner
+    // behaviors at this frame (or in the last moment while playing), in the corner
     const now = this.v.clip ? (this.A.utc0(this.v.clip) ?? null) : null; let row = 0;
     const behs = playing ? this.recent(this.fol.behs).map(([x]) => x) : this.fol.behs.filter(x => x.clip === this.v.clip?.id && x.frame === this.v.frame);
     for (const x of behs) {
@@ -180,10 +169,24 @@ export class Annotate {
       text(`${x.animal}: ${x.type_name}`, [v.x + 28, y + 4], '#fff');
     }
     void now;
-    if (this.A.ui?.layers?.on === false && !playing) {          // say so, so an empty picture isn't a surprise
+    if (this.A.ui?.layers?.on === false && !playing && !this.exporting) {          // say so, so an empty picture isn't a surprise
       g.font = '600 11px system-ui'; const m = 'Annotations hidden (L)', w = g.measureText(m).width + 14;
       g.fillStyle = 'rgba(17,24,31,.75)'; g.fillRect(v.x + 8, v.y + v.s * this.v.size[1] - 30, w, 20); g.fillStyle = '#fff'; g.fillText(m, v.x + 15, v.y + v.s * this.v.size[1] - 16);
     }
+  }
+
+  /** The width template, in the definitions: width as % of body length at each place along the body. */
+  widthTemplate(M, num_) {
+    const W = M.width_template ||= { name: '', pct_bl: [] }, rows = W.pct_bl;
+    return [
+      h('div', { class: 'field' }, h('span', {}, 'Name'), h('input', { type: 'text', value: W.name || '', 'aria-label': 'Width template name', oninput: e => { W.name = e.target.value; } })),
+      h('div', { class: 'tablewrap', style: 'max-height:220px' }, h('table', { class: 'defs' }, h('tr', {}, h('th', {}, 'At (% of length)'), h('th', {}, 'Width (% of length)'), h('th', {}, '')),
+        rows.map((r, i) => h('tr', {}, h('td', {}, num_(r[0], v => { r[0] = v; }, { step: '0.5', 'aria-label': `Place ${i + 1}` })),
+          h('td', {}, num_(r[1], v => { r[1] = v; }, { step: '0.1', 'aria-label': `Width at ${r[0]}%` })),
+          h('td', {}, h('button', { 'aria-label': 'Remove', onclick: () => { rows.splice(i, 1); this.renderSide(); } }, '×')))))),
+      h('div', { class: 'row' }, h('button', { onclick: () => { rows.push([Math.min(99, (rows.at(-1)?.[0] ?? 0) + 5), rows.at(-1)?.[1] ?? 10]); this.renderSide(); } }, 'Add a row'),
+        h('button', { onclick: () => { M.width_template = structuredClone(this.A.state.default_template.measure.width_template); this.renderSide(); } }, 'Published values')),
+      h('p', { class: 'muted' }, 'A width not placed yet is shown at this width (scaled by the midline’s length), so dragging starts close. The published values are southern right whale mothers late in pregnancy, read off Christiansen et al. (2022), Fig. 5B; 90% is set to 85%’s value and 95% to 70%’s, for the flukes. Between rows the width is interpolated.')];
   }
 
   // ---------------------------------------------------------------- what changed
@@ -200,16 +203,19 @@ export class Annotate {
   }
 
   // ---------------------------------------------------------------- shared by both tabs
-  animalPicker() {
-    const an = this.animals.find(a => a.id === this.animal);
-    const edit = (c, el) => busy(el, async () => { const r = await api(`flight/${this.fid}/animals/${this.animal}`, c, 'PATCH'); this.animals = r.animals; this.told(); this.changed(true); });
+  /** The animal of a new follow or measurement (value: the one chosen for new records), or of an open one (value: its
+   *  animal; pick: give the record to another). Its label and catalog ID can be changed here, and new animals added. */
+  animalPicker(value = this.animal, pick = null) {
+    const an = this.animals.find(a => a.id === value);
+    const choose = id => { this.animal = id; if (pick) pick(id); else this.renderSide(); };
+    const edit = (c, el) => busy(el, async () => { const r = await api(`flight/${this.fid}/animals/${value}`, c, 'PATCH'); this.animals = r.animals; this.told(); this.changed(true); });
     return h('div', { class: 'field' }, h('span', {}, 'Animal'), h('div', { class: 'row' },
-      h('select', { 'aria-label': 'Animal', onchange: e => { this.animal = e.target.value; this.renderSide(); } },
-        this.animals.length ? this.animals.map(a => h('option', { value: a.id, selected: a.id === this.animal }, a.label + (a.catalog ? ` (${a.catalog})` : ''))) : h('option', {}, 'None yet')),
-      h('button', { onclick: e => busy(e.target, async () => { const r = await api(`flight/${this.fid}/animals`, { label: '' }); this.animals = r.animals; this.animal = r.animals.at(-1).id; this.told(); this.changed(true); }) }, 'New animal'),
+      h('select', { 'aria-label': pick ? 'Animal of this record' : 'Animal', onchange: e => choose(e.target.value) },
+        this.animals.length ? this.animals.map(a => h('option', { value: a.id, selected: a.id === value }, a.label + (a.catalog ? ` (${a.catalog})` : ''))) : h('option', {}, 'None yet')),
+      h('button', { onclick: e => busy(e.target, async () => { const r = await api(`flight/${this.fid}/animals`, { label: '' }); this.animals = r.animals; this.told(); choose(r.animals.at(-1).id); this.changed(true); }) }, 'New animal'),
       an && h('input', { type: 'text', value: an.label, 'aria-label': 'Label', style: 'width:60px', onchange: e => edit({ label: e.target.value }, e.target) }),
       an && h('input', { type: 'text', value: an.catalog, placeholder: 'Catalog ID', 'aria-label': 'Catalog ID', style: 'width:100px', onchange: e => edit({ catalog: e.target.value }, e.target) }),
-      an && h('button', { title: 'Remove this animal', 'aria-label': 'Remove this animal', onclick: e => busy(e.target, async () => { const r = await api(`flight/${this.fid}/animals/${an.id}`, null, 'DELETE'); this.animals = r.animals; this.animal = r.animals[0]?.id || null; this.told(); this.changed(true); }) }, '×')));
+      an && !pick && h('button', { title: 'Remove this animal (only one with no follows or measurements)', 'aria-label': 'Remove this animal', onclick: e => busy(e.target, async () => { const r = await api(`flight/${this.fid}/animals/${an.id}`, null, 'DELETE'); this.animals = r.animals; this.animal = r.animals[0]?.id || null; this.told(); this.changed(true); }) }, '×')));
   }
   whoNote() {
     const set = this.A.state.settings || {}, clip = this.A.clip, S = clip && this.A.flight.resolved.sync.clips[clip.id];
@@ -218,23 +224,25 @@ export class Annotate {
       S && S.utc0 == null ? h('div', { class: 'box warn' }, h('p', {}, 'This clip has no time yet, so annotations get no position. Set its clock in Setup › Sync.')) : null];
   }
 
-  /** Go to a record, picked on the timeline, the map or in a table: a step, a behaviour or a measurement.
+  /** Go to a record, picked on the timeline, the map or in a table: a step, a behavior or a measurement.
    *  show: also open the page it belongs on. It shows on the video even if its layer is hidden. */
-  go(x, show = false) {
+  go(x, show = false, open = true) {
+    if (x.vessel) return this.A.goUTC(x.vessel.utc);          // a fix of the vessel's track: that moment
     if (x.step || x.interval) return this.goStep(x.step || x.interval, show);
     const it = x.beh || x.meas, isB = !!x.beh;
     this.lastPicked = isB ? 'behavior' : 'measurement';
     this.focus = isB ? 'b:' + it.id : 'm:' + it.id; this.sel = this.focus;
     if (it.clip !== this.A.cid) this.A.openClip(it.clip, it.media_s + 0.0002); else this.v.seek(it.media_s + 0.0002);
-    if (!isB) { this.meas.sel = it.id; this.meas.stage = it.type === 'body_condition' ? this.meas.stage || 'widths' : null; }
-    const page = isB ? 'behaviors' : 'measurements';
-    if (show && !TABLES.includes(this.A.page) && this.A.page !== (isB ? 'follow' : 'measure')) this.A.goPage(page);
-    else if (show && TABLES.includes(this.A.page) && this.A.page !== page && this.A.page !== 'log') this.A.goPage(page);
-    else { this.renderTable(); this.renderSide(); }
+    if (!isB && open) { this.meas.sel = it.id; this.meas.stage = it.type === 'body_condition' ? this.meas.stage || (it.pts.length >= 2 ? 'line' : 'landmarks') : null; }
+    if (!isB && !open && this.meas.sel !== it.id) this.meas.done();          // only looking: its frame, with it shown
+    const own = isB ? 'follow' : it.kind === 'calibration' ? 'calibration' : 'measure';
+    if (isB && it.follow) this.fol.tableFor = it.follow;          // a behavior shows in its follow's step table
+    if (show && this.A.page !== own) this.A.goPage(own);
+    else this.renderSide();
     this.A.timeline?.setMarks(this.events());
   }
-  goStep(r, show) { this.fol.goRow(r, false); if (show && this.A.page !== 'follows') this.A.goPage(this.A.page === 'follow' ? 'follow' : 'follows'); else this.renderTable(); }
-  /** Move a behaviour to the frame on screen. */
+  goStep(r, show) { this.fol.goRow(r, false); if (show && this.A.page !== 'follow') this.A.goPage('follow'); }
+  /** Move a behavior to the frame on screen. */
   async retime(x) {
     const here = this.here();
     if (!here) { if (this.v.playing) await this.v.pause(); return toast('Pause on a frame first.'); }
@@ -268,18 +276,16 @@ export class Annotate {
         h('td', {}, h('input', { type: 'text', value: r.key || '', maxLength: 1, style: 'width:2.2em', 'aria-label': 'Key', oninput: e => { r.key = e.target.value; } })),
         h('td', {}, r.id === 'other' ? h('span', { class: 'muted' }, 'named each time') : h('button', { 'aria-label': 'Remove', onclick: () => { F.behaviors.splice(i, 1); this.renderSide(); } }, '×'))))),
       h('button', { onclick: () => { F.behaviors.splice(Math.max(0, F.behaviors.length - 1), 0, { name: 'New behavior', key: '', color: '#cccccc' }); this.renderSide(); } }, 'Add a behavior'),
-      h('p', { class: 'muted' }, 'Keys A Z V 1–4 H N L are taken while following.'),
-      h('h3', {}, 'Measure'),
-      h('h4', {}, 'Calibration objects'),
+      h('p', { class: 'muted' }, 'Keys A Z V 1–5 H N L are taken while following.'),
+      h('h3', {}, 'Calibration objects'),
       h('table', { class: 'defs' }, M.calibration.map((c, i) => h('tr', {},
         h('td', {}, h('input', { type: 'text', value: c.name, 'aria-label': 'Name', oninput: e => { c.name = e.target.value; } })),
         h('td', {}, num_(c.known_m, v => { c.known_m = v; }, { step: '0.001', min: '0', placeholder: 'known m', 'aria-label': 'Known length (m)' }), ' m'),
         h('td', {}, h('button', { 'aria-label': 'Remove', onclick: () => { M.calibration.splice(i, 1); this.renderSide(); } }, '×'))))),
       h('button', { onclick: () => { M.calibration.push({ name: 'New object', known_m: null }); this.renderSide(); } }, 'Add an object'),
-      h('h4', {}, 'Body condition'),
+      h('h3', {}, 'Body condition'),
       h('div', { class: 'field' },
         h('span', {}, 'Widths every'), h('select', { 'aria-label': 'Width spacing', onchange: e => { M.width_step_pct = +e.target.value; } }, [2, 2.5, 4, 5, 10, 12.5, 20].map(x => h('option', { value: String(x), selected: x === M.width_step_pct }, `${x}% of length`))),
-        h('span', {}, 'Midline'), h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: !!M.curve, onchange: e => { M.curve = e.target.checked; } }), 'a smooth curve through the points, for new measurements'),
         h('span', {}, 'Body volume'), h('div', { class: 'row nowrap' }, h('select', { 'aria-label': 'Volume method', onchange: e => { M.volume_method = e.target.value; } },
           [['circle', 'Circular'], ['ellipse', 'Elliptical']].map(([k, n]) => h('option', { value: k, selected: k === M.volume_method }, n))),
           ' frustums, ', num_(M.volume_range[0], v => { M.volume_range[0] = v; }, { min: 0, max: 100, 'aria-label': 'Volume from %' }), '–', num_(M.volume_range[1], v => { M.volume_range[1] = v; }, { min: 0, max: 100, 'aria-label': 'Volume to %' }), '%'),
@@ -297,7 +303,9 @@ export class Annotate {
           h('input', { type: 'checkbox', 'aria-label': `${g.name} counts for ${n}`, title: g.name, checked: (M.grade_use[k] || []).includes(g.id),
             onchange: e => { const v = new Set(M.grade_use[k] || []); e.target.checked ? v.add(g.id) : v.delete(g.id); M.grade_use[k] = [...v]; } })))))),
       h('p', { class: 'muted' }, this.A.state.kinds.grades.map(g => `${g.letter} ${g.name.toLowerCase()}`).join(', ') + '. A poorly seen outline (G) leaves out widths and body condition, but not length or landmarks.'),
-      h('p', { class: 'muted' }, 'As in CollatriX. Volume: frustums between neighbouring widths; 0% and 100% count as the ends of the body (zero width). SA: the outline from above over the range, from a parabola fitted to the widths or from trapezoids. BAI = SA / (length of the range)² × 100. Skipped widths are filled in from their neighbours for volume and trapezoids.'),
+      h('p', { class: 'muted' }, 'As in CollatriX. Volume: frustums between neighboring widths; 0% and 100% count as the ends of the body (zero width). SA: the outline from above over the range, from a parabola fitted to the widths or from trapezoids. BAI = SA / (length of the range)² × 100. Skipped widths are filled in from their neighbors for volume and trapezoids.'),
+      h('h4', {}, 'Width template: where widths start'),
+      ...this.widthTemplate(M, num_),
       h('h4', {}, 'Height:width ratios (elliptical volume only)'),
       h('table', { class: 'defs' }, ratios.map(([k, v]) => h('tr', {}, h('td', {}, `at ${k}%`), h('td', {}, num_(v, x => { M.hw_ratios[k] = x; }, { step: '0.01', 'aria-label': `Ratio at ${k}%` })),
         h('td', {}, h('button', { 'aria-label': 'Remove', onclick: () => { delete M.hw_ratios[k]; this.renderSide(); } }, '×'))))),
@@ -310,106 +318,14 @@ export class Annotate {
         h('button', { onclick: () => { const d = structuredClone(this.A.state.default_template); this.draft = d; this.renderSide(); toast('The defaults are in the form. Save to keep them.'); } }, 'Defaults')));
   }
 
-  // ---------------------------------------------------------------- the Data tab: Follows, Behaviors, Measurements, All
-  tableTab() { return [h('div', { id: 'table-body' })]; }
-  get tableKind() { return TABLES.includes(this.A.page) ? this.A.page : null; }
-  rows(kind) {
-    const f = this.filter, mine = a => !f.animal || a === f.animal, out = [];
-    if (kind === 'follows' || kind === 'log')
-      for (const r of this.fol.rows) if (mine(r.animal_id) && (!f.follow || r.follow === f.follow || kind === 'log')) out.push({ step: r, utc: r.utc ?? r.grid_utc, key: `iv:${r.follow}:${r.k}` });
-    if (kind === 'behaviors' || kind === 'log')
-      for (const x of this.fol.behs) if (mine(x.animal_id) && (!f.type || kind === 'log' || f.type === x.type)) out.push({ beh: x, utc: x.utc, key: 'b:' + x.id });
-    if (kind === 'measurements' || kind === 'log')
-      for (const m of this.meas.list) if ((!f.animal || m.animal === f.animal) && (!f.type || kind === 'log' || f.type === (m.kind === 'calibration' ? 'cal' : m.type))) out.push({ meas: m, utc: m.utc, key: 'm:' + m.id });
-    return out.sort((a, b) => (a.utc ?? Infinity) - (b.utc ?? Infinity));
-  }
-  renderTable() {
-    const el = document.getElementById('table-body'), kind = this.tableKind; if (!el || el.hidden || !kind) return;
-    const f = this.filter, fid = this.fid;
-    const types = kind === 'behaviors' ? this.T.follow.behaviors.map(d => [d.id, d.name]) : kind === 'measurements' ? [...this.A.state.kinds.animal_measures.map(d => [d.id, d.name]), ['cal', 'Calibration']] : [];
-    if (f.type && !types.some(([k]) => k === f.type)) f.type = '';
-    const cur = this.curKeys(), sel = this.selKey(), MAX = 5000, rows = this.rows(kind);
-    const head = { follows: [fmt.zone(), 'Follow', 'Step', 'State', 'Marked', 'Heading', 'Behaviors', 'Analyst', ''],
-      behaviors: [fmt.zone(), 'Animal', 'Behavior', 'Follow', 'Step', 'Frame', 'By', ''],
-      measurements: [fmt.zone(), 'Of', 'What', 'Value', 'Grade', 'Frame', 'By', ''],
-      log: [fmt.zone(), 'Animal', 'Record', 'Description', 'Follow', 'Frame', 'By'] }[kind];
-    const body = rows.slice(0, MAX).map(r => r.step ? this.stepRow(r, cur, sel, kind) : r.beh ? this.behRow(r, cur, sel, kind) : this.measRow(r, cur, sel, kind));
-    const csv = { follows: [['steps', 'Steps CSV'], ['follows', 'Follows CSV'], ['surfacings', 'Surfacings and dives CSV']], behaviors: [['behaviors', 'Behaviors CSV']],
-      measurements: [['measurements', 'Measurements CSV'], ['widths', 'Widths CSV']], log: [['all', 'All CSV']] }[kind];
-    const note = { follows: 'One row per step. Click to open it in its follow. ⚑ marks a flagged step (hover for why). Speeds are in Metrics.',
-      behaviors: 'Click a row to go to it. ⇤ moves a behavior to the frame on screen. Each belongs to the step whose moment is nearest.',
-      measurements: 'Click a row to go to it and select it in Annotate › Measure. Every width and point is in the export (Metrics).',
-      log: 'Every record in one list, in time order: steps, behaviors and measurements. Click a row to go to it.' }[kind];
-    el.replaceChildren(
-      h('div', { class: 'row tablebar' },
-        h('select', { 'aria-label': 'Animal', onchange: e => { f.animal = e.target.value; this.renderTable(); } }, h('option', { value: '' }, 'All animals'), this.animals.map(a => h('option', { value: a.id, selected: a.id === f.animal }, a.label))),
-        kind === 'follows' && this.fol.list.length ? h('select', { 'aria-label': 'Follow', onchange: e => { f.follow = e.target.value; this.renderTable(); } }, h('option', { value: '' }, 'All follows'),
-          this.fol.list.map(b => h('option', { value: b.id, selected: b.id === f.follow }, `${b.label} (${fmt.time(b.start_utc, 0)})`))) : null,
-        types.length ? h('select', { 'aria-label': 'Type', onchange: e => { f.type = e.target.value; this.renderTable(); } }, h('option', { value: '' }, 'Every kind'), types.map(([k, n]) => h('option', { value: k, selected: f.type === k }, n))) : null,
-        h('span', { class: 'muted' }, `${rows.length} rows`), h('span', { class: 'grow' }),
-        ...(fid ? csv.map(([w, n]) => h('a', { class: 'btn', href: `/api/flight/${fid}/${w}.csv`, download: '' }, n)) : [])),
-      h('div', { class: 'tablewrap' }, h('table', { class: 'ann' }, h('thead', {}, h('tr', {}, head.map(x => h('th', {}, x)))), h('tbody', {}, body))),
-      h('p', { class: 'muted tablenote' }, note + ' Exports are in UTC and SI units.'),
-      ...(rows.length > MAX ? [h('p', { class: 'muted' }, `Showing the first ${MAX} rows. Filter to see the rest.`)] : []));
-    this.scrollToSel(el);
-  }
-  rowClass(key, cur, sel) { return (key === sel ? 'sel ' : '') + (cur.has(key) ? 'cur' : ''); }
-  stepRow(row, cur, sel, kind) {
-    const r = row.step, [name, , color] = STATES[r.state], why = [r.flags.join(', '), r.note].filter(Boolean).join(' · ');
-    const marked = [...Object.keys(r.points_px).map(p => this.fol.part(p).name.split(' ')[0]), ...Object.keys(r.others_px)].join(', ');
-    const go = () => { this.goStep(r, false); this.renderTable(); };
-    if (kind === 'log') return h('tr', { 'data-key': row.key, class: 'step ' + this.rowClass(row.key, cur, sel), onclick: go },
-      h('td', { class: 'mono' }, fmt.time(row.utc)), h('td', {}, r.animal), h('td', {}, glyphEl('square', 4, color), `Step ${r.k + 1}`),
-      h('td', {}, [name, marked, r.heading != null ? `heading ${num(r.heading, 0)}°` : null].filter(Boolean).join(' · ')), h('td', {}, r.follow_label), h('td', { class: 'mono' }, String(r.frame)), h('td', {}, r.annotator));
-    return h('tr', { 'data-key': row.key, class: 'step ' + this.rowClass(row.key, cur, sel), onclick: go },
-      h('td', { class: 'mono' }, fmt.time(r.utc ?? r.grid_utc)), h('td', {}, r.follow_label), h('td', { class: 'mono' }, String(r.k + 1)),
-      h('td', {}, glyphEl('square', 4, color), name), h('td', {}, marked || '–'), h('td', {}, r.heading == null ? '–' : `${num(r.heading, 0)}°`),
-      h('td', {}, r.behaviors.join(', ')), h('td', {}, r.annotator),
-      h('td', { title: why || null }, r.flags.length ? h('span', { class: 'flag' }, `⚑${r.flags.length}`) : null, r.note ? ' ✎' : null));
-  }
-  behRow(row, cur, sel, kind) {
-    const x = row.beh, d = this.fol.beh(x.type), go = () => this.go({ beh: x });
-    if (kind === 'log') return h('tr', { 'data-key': row.key, class: this.rowClass(row.key, cur, sel), onclick: go },
-      h('td', { class: 'mono' }, fmt.time(x.utc)), h('td', {}, x.animal), h('td', {}, glyphEl('diamond', 4, d.color), 'Behavior'), h('td', {}, x.type_name),
-      h('td', {}, x.follow_label), h('td', { class: 'mono' }, String(x.frame)), h('td', {}, x.annotator));
-    return h('tr', { 'data-key': row.key, class: this.rowClass(row.key, cur, sel), onclick: go },
-      h('td', { class: 'mono' }, fmt.time(x.utc)), h('td', {}, x.animal), h('td', {}, glyphEl('diamond', 4, d.color), x.type_name), h('td', {}, x.follow_label),
-      h('td', { class: 'mono' }, x.step == null ? '' : String(x.step + 1)), h('td', { class: 'mono' }, String(x.frame)), h('td', {}, x.annotator),
-      h('td', { class: 'acts' }, h('button', { title: 'Move to the frame on screen', 'aria-label': 'Move to the frame on screen', onclick: e => { e.stopPropagation(); busy(e.target, () => this.retime(x)); } }, '⇤'),
-        h('button', { title: 'Delete', 'aria-label': 'Delete', onclick: e => { e.stopPropagation(); this.fol.unbehave(x); } }, '×')));
-  }
-  measRow(row, cur, sel, kind) {
-    const m = row.meas, M = this.meas, go = () => { this.go({ meas: m }); };
-    if (kind === 'log') return h('tr', { 'data-key': row.key, class: this.rowClass(row.key, cur, sel), onclick: go },
-      h('td', { class: 'mono' }, fmt.time(m.utc)), h('td', {}, M.who(m)), h('td', {}, glyphEl('target', 4, M.color(m)), 'Measurement'), h('td', {}, `${M.title(m)}: ${M.value(m)}`),
-      h('td', {}, ''), h('td', { class: 'mono' }, String(m.frame)), h('td', {}, m.annotator));
-    return h('tr', { 'data-key': row.key, class: this.rowClass(row.key, cur, sel), onclick: go },
-      h('td', { class: 'mono' }, fmt.time(m.utc)), h('td', {}, m.kind === 'calibration' ? 'object' : M.who(m)), h('td', {}, glyphEl('target', 4, M.color(m)), M.title(m)),
-      h('td', {}, M.value(m)), h('td', {}, m.grade ? `${m.grade}${m.grades_complete ? '' : '*'}` : ''), h('td', { class: 'mono' }, String(m.frame)), h('td', {}, m.annotator),
-      h('td', { class: 'acts' }, h('button', { title: 'Delete', 'aria-label': 'Delete', onclick: e => { e.stopPropagation(); M.remove(m.id); } }, '×')));
-  }
-  /** The selected row: the open step in Follows, else what was last picked. */
-  selKey() {
-    const B = this.fol, iv = B.active ? `iv:${B.active}:${B.k}` : null;
-    if (this.tableKind === 'follows') return iv;
-    if (this.meas.sel && (this.tableKind === 'measurements' || this.lastPicked === 'measurement')) return 'm:' + this.meas.sel;
-    return this.lastPicked === 'step' ? iv : this.sel || iv;
-  }
-  /** Rows for what is on this frame. */
-  curKeys() {
-    const v = this.v, out = new Set(); if (!v.clip || v.frame == null) return out;
-    for (const r of this.fol.rows) if (r.clip === v.clip.id && r.frame === v.frame) out.add(`iv:${r.follow}:${r.k}`);
-    for (const x of this.fol.behs) if (x.clip === v.clip.id && x.frame === v.frame) out.add('b:' + x.id);
-    for (const m of this.meas.list) if (m.clip === v.clip.id && m.frame === v.frame) out.add('m:' + m.id);
-    return out;
-  }
-  scrollToSel(el) { (el.querySelector('tr.sel') || el.querySelector('tr.cur'))?.scrollIntoView({ block: 'nearest' }); }
-  /** On a new frame, only the highlighting changes. */
+  // ---------------------------------------------------------------- the step table (Annotate › Follow, View table)
+  /** The open step table (Annotate › Follow, View table) drawn again, after a change. */
+  renderTable() { const el = document.getElementById('step-table'); if (el && this.fol.tableFor) el.replaceWith(this.fol.stepTable()); }
+  /** On a new frame: the step on screen is marked in the step table. */
   markTable() {
-    const el = document.getElementById('table-body'); if (!el || el.hidden || !this.tableKind) return;
-    const cur = this.curKeys(), sel = this.selKey();
-    for (const tr of el.querySelectorAll('tbody tr')) { tr.classList.toggle('cur', cur.has(tr.dataset.key)); tr.classList.toggle('sel', tr.dataset.key === sel); }
-    this.scrollToSel(el);
+    const el = document.getElementById('step-table'); if (!el) return;
+    const k = this.fol.stepHere();
+    for (const tr of el.querySelectorAll('tr[data-k]')) tr.classList.toggle('cur', k != null && +tr.dataset.k === k);
   }
 
   // ---------------------------------------------------------------- the Metrics tab
@@ -441,34 +357,34 @@ export class Annotate {
     const f = this.fid;
     el.replaceChildren(
       h('h2', {}, 'Metrics'),
-      h('div', { class: 'box' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Export this flight'),
-        h('button', { class: 'primary', onclick: e => busy(e.target, async () => { const r = await api(`flight/${f}/export`, { open: true }); toast(`Exported to ${r.folder}`); }) }, 'Export…')),
-        h('p', { class: 'muted' }, 'A new folder in the project’s exports folder, opened when it’s done: follows, steps, behaviors and measurements in detail (every point in pixels and meters, widths, body condition, grades), and for each measurement the frame at full resolution with its camera details in its metadata, and the same with the measurement drawn on it.')),
       h('h3', {}, 'Follows'),
       ...(M.summaries.length ? M.summaries.map(card) : [h('p', { class: 'muted' }, 'No follows yet. Start one in Annotate › Follow.')]),
       h('h3', {}, 'Measurements'),
       ...this.measureSummary(M.measurements),
-      h('div', { class: 'row', style: 'margin-top:8px' }, ...[['follows', 'Follows CSV'], ['steps', 'Steps CSV'], ['surfacings', 'Surfacings CSV'], ['behaviors', 'Behaviors CSV'], ['measurements', 'Measurements CSV'], ['widths', 'Widths CSV'], ['all', 'All CSV']]
-        .map(([w, n]) => h('a', { class: 'btn', href: `/api/flight/${f}/${w}.csv`, download: '' }, n))),
+      h('p', {}, h('button', { onclick: () => this.A.goPage('export') }, 'Export…')),
       h('p', { class: 'muted' }, `Swim speed is over the ground, between positions of the same body part up to ${M.settings.speed_window_s / 2} s either side of each step. Turning rate is from one step to the next. Times count steps, so they are to within half a step at each end. A surfacing or dive is incomplete if the step before or after it wasn’t marked or was out of view.`));
   }
   measureSummary(S) {
     const sd = (x, f = fmt.dist) => x?.n ? `${f(x.mean)}${x.sd != null ? ` ± ${f(x.sd)}` : ''} (n ${x.n}${x.cv != null ? `, CV ${num(100 * x.cv, 1)}%` : ''})` : '–';
     const n2 = x => num(x, 2);
+    const K = this.A.state.kinds, lmn = id => (K.landmarks.find(l => l.id === id)?.name || id).replace(/ \(.*\)$/, '').toLowerCase();
+    const shape = g => g.type !== 'body_condition' ? '' : g.body_condition ? ' (from the top, rostrum tip to fluke notch)'
+      : ` from the ${g.view}, ${g.length_from ? `${lmn(g.length_from)} to ${lmn(g.length_to)}` : 'no midline'}: ${g.cross}s, not body condition`;
     const out = S.animals.map(g => h('div', { class: 'box metric' },
-      h('b', {}, `Animal ${g.animal}: ${g.type === 'other' ? g.name : this.A.state.kinds.animal_measures.find(d => d.id === g.type)?.name}`),
+      h('b', {}, `Animal ${g.animal}: ${K.animal_measures.find(d => d.id === g.type)?.name ?? g.type}${shape(g)}`),
       h('p', { class: 'muted' }, `${g.n} measured${g.type === 'body_condition' && S.exclude_grade && (g.n_used < g.n || g.n_used_body < g.n || g.n_used_landmarks < g.n)
-        ? `. Leaving out grades of ${S.exclude_grade} or poorer that bear on each: ${g.n_used} used for length, ${g.n_used_body} for widths and body condition, ${g.n_used_landmarks} for landmarks` : ''}${g.ungraded ? `. ${g.ungraded} not fully graded` : ''}.`),
-      h('table', { class: 'kv' }, [['Length', sd(g.length_m)],
-        ...(g.type === 'body_condition' ? [['Body volume', sd(g.volume_m3, x => `${n2(x)} m³`)], ['Surface area', sd(g.sa_m2, x => `${n2(x)} m²`)], ['Body area index', sd(g.bai, n2)],
-          ['Rostrum–blowholes', sd(g.rostrum_to_blowholes_m)], ['Eye width', sd(g.eye_width_m)], ['Fluke span', sd(g.fluke_span_m)], ['Peduncle at', sd(g.peduncle_pct, x => `${num(x, 1)}%`)]] : [])]
+        ? `. Leaving out grades of ${S.exclude_grade} or poorer that bear on each: ${g.n_used} used for length, ${g.n_used_body} for widths and body condition, ${g.n_used_landmarks} for landmarks` : ''}${g.incomplete ? `. ${g.incomplete} not complete (no midline, or not every grade), left out` : ''}.`),
+      h('table', { class: 'kv' }, [[g.type !== 'body_condition' || g.body_condition || !g.length_from ? 'Length' : `Length, ${lmn(g.length_from)} to ${lmn(g.length_to)}`, sd(g.length_m)],
+        ...(g.body_condition ? [['Body volume', sd(g.volume_m3, x => `${n2(x)} m³`)], ['Surface area', sd(g.sa_m2, x => `${n2(x)} m²`)], ['Body area index', sd(g.bai, n2)]] : []),
+        ...(g.type === 'body_condition' ? [['Rostrum–blowholes', sd(g.rostrum_to_blowholes_m)], ['Eye width', sd(g.eye_width_m)], ['Fluke span', sd(g.fluke_span_m)],
+          ['Insertion at', sd(g.insertion_pct, x => `${num(x, 1)}% of length`)]] : [])]
         .map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v)))),
-      g.widths?.length ? h('details', {}, h('summary', {}, 'Widths'), h('table', { class: 'kv' }, h('tr', {}, ['At', 'Mean', '% of length', 'n'].map(x => h('th', {}, x))),
+      g.widths?.length ? h('details', {}, h('summary', {}, g.cross === 'height' ? 'Heights' : 'Widths'), h('table', { class: 'kv' }, h('tr', {}, ['At', 'Mean', '% of length', 'n'].map(x => h('th', {}, x))),
         g.widths.map(w => h('tr', {}, h('td', {}, `${num(w.pct, 1)}%`), h('td', {}, fmt.dist(w.width_m.mean)), h('td', {}, num(w.pct_of_length.mean, 1)), h('td', {}, String(w.width_m.n)))))) : null));
     for (const c of S.calibration) out.push(h('div', { class: 'box metric' }, h('b', {}, `Calibration: ${c.name}`),
       h('table', { class: 'kv' }, h('tr', {}, h('td', {}, 'Length'), h('td', {}, sd(c.length_m))),
-        h('tr', {}, h('td', {}, 'Against known'), h('td', {}, c.known_m == null ? 'no known length (Settings › General)' : `${fmt.dist(c.known_m)}: ${num(c.error_pct.mean, 1)}% off on average${c.error_pct.sd != null ? ` (spread ${num(c.error_pct.sd, 1)}%)` : ''}`)))));
-    return out.length ? out : [h('p', { class: 'muted' }, 'Nothing measured yet. Measure in Annotate › Measure.')];
+        h('tr', {}, h('td', {}, 'Against known'), h('td', {}, c.known_m == null ? 'no known length (Settings › Annotations)' : `${fmt.dist(c.known_m)}: ${num(c.error_pct.mean, 1)}% off on average${c.error_pct.sd != null ? ` (spread ${num(c.error_pct.sd, 1)}%)` : ''}`)))));
+    return out.length ? out : [h('p', { class: 'muted' }, 'Nothing measured yet: Annotate › Body Condition and Calibration.')];
   }
 
   // ---------------------------------------------------------------- for the timeline and map
@@ -486,6 +402,7 @@ export class Annotate {
     });
     const cal = this.meas.list.filter(m => m.kind === 'calibration' && m.utc != null);
     if (cal.length) lanes.push({ id: 'calibration', label: 'Calibration', title: 'Calibration', rows: [{ id: 'marks', label: 'Objects', marks: cal.map(m => this.tlMeas(m)) }] });
+    const vl = vesselLane(this.A); if (vl) lanes.push(vl);
     return { lanes, marks: [] };
   }
   tlMeas(m) {
@@ -504,7 +421,7 @@ export class Annotate {
     const steps = Object.entries(this.fol.tracks()).map(([aid, rs]) => ({ animal: this.label(aid), color: this.fol.animalColor(aid),
       pts: rs.map(r => ({ utc: r.utc, lat: r.lat, lon: r.lon, heading: r.heading, k: r.k, label: r.follow_label, state: r.state, color: STATES[r.state][2],
         approx: r.position_part === 'approximate', it: { step: r } })) }));
-    // behaviours, where the animal was at the step they belong to (or the nearest step of that follow with a position)
+    // behaviors, where the animal was at the step they belong to (or the nearest step of that follow with a position)
     const behs = [];
     for (const x of this.fol.behs) {
       const rs = this.fol.rows.filter(r => r.follow === x.follow && r.lat != null);

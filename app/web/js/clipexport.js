@@ -1,0 +1,187 @@
+// Saving the frame on screen, and clips of the video, as they look in the program. A saved frame has the picture
+// adjustments and annotations shown on the paused frame; a clip has those that show while playing (Layers ▾, Play
+// column), each frame's annotations drawn here and sent to the program as a transparent picture. The program reads
+// the originals, so both are at full resolution (or 1080p for a clip, if chosen), and writes them to the folder chosen
+// each time, the clip with a subtitle file (.srt) of where and when.
+import { h, api, busy, toast, clock, num, open as want } from './util.js';
+import { pickFolder, pageFolder } from './dialogs.js';
+
+const job = { id: null, stage: null, text: '', stop: false };
+
+/** Raw bytes (a PNG) to the program; its JSON answer. */
+async function send(path, body) {
+  const r = await fetch('/api/' + path, { method: 'POST', headers: { 'X-App': '1', ...(want.fid ? { 'X-Flight': want.fid } : {}) }, body: body ?? new Blob() });
+  const data = await r.json().catch(() => ({ error: `The program answered with an error (${r.status}).` }));
+  if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+  return data;
+}
+const layersOn = A => A.ui?.layers?.on !== false;
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+
+/** The annotations as drawn on the video, at W x H for a frame of the clip `clip`, as a transparent PNG. `at`: null for the
+ *  paused frame on screen (with its guides), or {t} for a moment while playing. Marks keep the size they have on screen
+ *  relative to the picture, so the export looks as the program does. */
+async function drawing(A, clip, W, H, at) {
+  const v = A.viewer, [iw, ih] = [clip.media.width, clip.media.height], [bw, bh] = v.box(), fit = Math.min(bw / iw, bh / ih) || 1;
+  const c = new OffscreenCanvas(W, H), g = c.getContext('2d'), k = W / iw / fit, vv = { s: fit, x: 0, y: 0, fit };
+  g.setTransform(k, 0, 0, k, 0, 0);
+  if (!at) {
+    if (v.guides && v.pose?.position) v.drawGuides(g, vv);
+    A.ann.exporting = true;
+    try { A.ann.draw(g, vv); } finally { A.ann.exporting = false; }
+  } else {
+    // the video as it would be at that moment while playing: drawing only reads these
+    const fake = { clip, t: at.t, frame: null, playing: true, pose: null, size: [iw, ih], bitmap: null, tool: false, now: () => vv, draw() {} };
+    const real = A.viewer; A.viewer = fake;
+    try { A.ann.draw(g, vv); } finally { A.viewer = real; }
+  }
+  return c.convertToBlob({ type: 'image/png' });
+}
+
+/** Where to save an export: a folder, chosen each time, starting at the last one chosen on this computer. Null if cancelled. */
+export async function whereTo(A, title) {
+  const got = await pickFolder(title, A.ui.export_dir || null);
+  if (got) { A.ui.export_dir = got; A.saveUI(); }
+  return got;
+}
+
+/** Save one file (a table, a clip): `path` is the program's route. It opens the computer's own Save dialog, suggesting a name in
+ *  the last folder saved to; where that can't be shown, the page's folder picker, and the file gets a name of its own there.
+ *  The route's answer, or null if cancelled. */
+export async function saveFile(A, path, body = {}, title = 'Save in') {
+  let r = await api(path, { ...body, ask: true, start: A.ui.export_dir || null });
+  if (r.unavailable) {
+    const folder = await pageFolder(title, A.ui.export_dir || null); if (!folder) return null;
+    A.ui.export_dir = folder; A.saveUI();
+    r = await api(path, { ...body, folder });
+  }
+  if (r.cancelled) return null;
+  if (r.path) { A.ui.export_dir = r.path.replace(/[\\/][^\\/]*$/, '') || A.ui.export_dir; A.saveUI(); }
+  return r;
+}
+
+/** Save the frame on screen as shown, at full resolution, with its camera details. */
+export async function saveFrame(A) {
+  const v = A.viewer;
+  if (!v?.clip) return toast('Open a clip first.');
+  if (v.playing) await v.pause();
+  const folder = await whereTo(A, 'Save the frame in'); if (!folder) return;
+  for (let i = 0; v.waiting && i < 200; i++) await sleep(25);       // the frame asked for has landed
+  const png = layersOn(A) ? await drawing(A, v.clip, ...v.size, null) : null;
+  const r = await send(`clip/${v.clip.id}/still?t=${v.t}&picture=${encodeURIComponent(JSON.stringify(A.ui.picture || {}))}&folder=${encodeURIComponent(folder)}`, png);
+  shown(r.path, 'Frame saved');
+}
+export function shown(path, what) {
+  const t = toast(h('span', {}, `${what}: ${path.split(/[\\/]/).slice(-2).join('/')} `,
+    h('button', { class: 'link', style: 'color:#fff', onclick: () => api('reveal', { which: 'export' }) }, 'Show')), false, true);
+  setTimeout(() => t.remove(), 9000);
+}
+
+// ---------------------------------------------------------------- marking a clip
+const ordered = A => (A.flight?.clips || []).filter(c => A.utc0(c) != null).sort((a, b) => A.utc0(a) - A.utc0(b));
+const nowUTC = A => { const v = A.viewer, u = v?.clip ? A.utc0(v.clip) : null; return u == null ? null : u + v.t; };
+/** The stretches of each clip between the start and end: [{clip, a, b}] in media seconds. */
+function segments(A, cut) {
+  return ordered(A).map(c => { const u = A.utc0(c); return { clip: c.id, a: Math.max(0, cut.a - u), b: Math.min(c.media.duration, cut.b - u) }; })
+    .filter(s => s.b - s.a > 1e-3);
+}
+export function setCut(A, cut) {
+  A.cut = cut ? { a: cut.a, b: cut.b, fid: A.fid } : null;
+  A.timeline?.setCut(A.cut);
+  const el = document.getElementById('clip-box'); if (el) el.replaceWith(clipBox(A));
+}
+const cutOf = A => A.cut && A.cut.fid === A.fid ? A.cut : null;
+function markHere(A, end) {
+  const u = nowUTC(A); if (u == null) return toast('This clip has no time yet: set its clock in Setup › Sync.');
+  const c = cutOf(A) || { a: u, b: u + 10 };
+  if (end) { if (u <= c.a) return toast('The end has to be after the start.'); c.b = u; } else { c.a = u; if (c.b <= u) c.b = u + 10; }
+  setCut(A, c);
+}
+/** I and O on the Export tab: the clip starts or ends at the frame on screen. */
+export function clipKey(A, e) {
+  if (A.page !== 'export' || e.metaKey || e.ctrlKey || e.altKey) return false;
+  const k = e.key.toLowerCase();
+  if (k === 'i' || k === 'o') { markHere(A, k === 'o'); return true; }
+  return false;
+}
+
+/** The clip's size: the original's, or at most 1080 high; always even (as the program makes it). */
+function outSize(clip, size) {
+  let [w, hh] = [clip.media.width, clip.media.height];
+  if (size === '1080' && hh > 1080) { w = w * 1080 / hh; hh = 1080; }
+  return [Math.round(w / 2) * 2, Math.round(hh / 2) * 2];
+}
+
+async function exportClip(A) {
+  const cut = cutOf(A), segs = cut && segments(A, cut);
+  if (!segs?.length) return toast('There is no video between the start and the end.');
+  const size = A.ui.clip_size || 'full', srt = A.ui.clip_srt !== false, overlay = layersOn(A);
+  job.stop = false; job.stage = 'starting'; say('Choosing where to save it…');
+  const r = await saveFile(A, `flight/${A.fid}/clip`, { segments: segs, size, srt, picture: A.ui.picture || {}, overlay }, 'Save the clip in');
+  if (!r) { job.stage = null; return say(''); }
+  say('Starting…');
+  job.id = r.job;
+  if (r.frames) {
+    // each frame's annotations as they show while playing; frames with the same drawing as the one before send only that
+    job.stage = 'drawing';
+    const byId = Object.fromEntries(A.flight.clips.map(c => [c.id, c])), first = byId[r.frames[0].clip], [W, H] = outSize(first, size);
+    const blank = new OffscreenCanvas(W, H); blank.getContext('2d');
+    const empty = new Uint8Array(await (await blank.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    const same = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i]);
+    let prev = null, prevAt = -1;
+    for (let i = 0; i < r.frames.length; i++) {
+      if (job.stop) { await api(`job/${job.id}`, null, 'DELETE').catch(() => {}); job.stage = null; return say('Stopped.'); }
+      const f = r.frames[i], blob = await drawing(A, byId[f.clip], W, H, { t: f.media_s }), bytes = new Uint8Array(await blob.arrayBuffer());
+      if (same(bytes, empty)) { prev = bytes; prevAt = -1; }
+      else if (same(bytes, prev) && prevAt >= 0) await send(`job/${job.id}/overlay?i=${i}&same=${prevAt}`, null);
+      else { await send(`job/${job.id}/overlay?i=${i}`, blob); prev = bytes; prevAt = i; }
+      if (i % 10 === 0) say(`Drawing the annotations: frame ${i + 1} of ${r.frames.length}`);
+    }
+  }
+  job.stage = 'encoding'; say('Making the clip…');
+  await api(`job/${job.id}/go`, {});
+  for (;;) {
+    await sleep(500);
+    const s = await api(`job/${job.id}`);
+    if (s.error) { job.stage = null; if (s.stage === 'stopped') return say('Stopped.'); say(''); return toast(`The clip couldn’t be made: ${s.error}`, true); }
+    if (s.done) {
+      job.stage = null; say(`Made: ${s.result.frames} frames, ${num(s.result.seconds, 1)} s, ${s.result.size.join(' × ')}${s.result.subtitles ? ', with subtitles' : ''}.`);
+      return shown(s.result.video, 'Clip saved');
+    }
+    say(`Making the clip: ${Math.round(100 * s.progress)}%`);
+  }
+}
+function say(text) { job.text = text; const el = document.getElementById('clip-progress'); if (el) el.textContent = text; }
+
+/** The Export tab's frame and clip section. */
+export function frameAndClip(A) {
+  return [h('h3', {}, 'Frame and clip, as shown'),
+    h('div', { class: 'box' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'The frame on screen'),
+      h('button', { class: 'primary', onclick: e => busy(e.target, () => saveFrame(A)) }, 'Save frame…')),
+      h('p', { class: 'muted' }, 'At full resolution from the original, with the picture adjustments and annotations shown on the paused frame (none if they’re hidden), and the camera’s position, height and pointing in its metadata and a JSON file beside it, in the folder you choose. Also Save frame above the video.')),
+    clipBox(A)];
+}
+function clipBox(A) {
+  const cut = cutOf(A), busyNow = !!job.stage;
+  const row = (label, t, end) => h('div', { class: 'row' }, h('span', { style: 'width:44px' }, label), h('b', { class: 'grow mono' }, clock(t, 0, 2), ' UTC'),
+    h('button', { title: `${end ? 'End' : 'Start'} the clip at the frame on screen (${end ? 'O' : 'I'})`, onclick: () => markHere(A, end) }, h('kbd', {}, end ? 'O' : 'I'), `${end ? 'End' : 'Start'} here`),
+    h('button', { title: 'Go to it', onclick: () => A.goUTC?.(t + (end ? -0.001 : 0.0005)) }, 'Go'));
+  const head = h('div', { class: 'row' }, h('b', { class: 'grow' }, 'A clip of the video'));
+  if (!cut) return h('div', { class: 'box', id: 'clip-box' }, head,
+    h('p', { class: 'muted' }, 'Mark a clip to put a start and an end bar on the timeline, then drag them, or press I and O here at the frames wanted.'),
+    h('button', { class: 'primary', onclick: () => markHere(A, false) }, 'Mark a clip from here'));
+  const segs = segments(A, cut), secs = segs.reduce((s, x) => s + x.b - x.a, 0), gap = cut.b - cut.a - secs > 0.05;
+  const anns = layersOn(A) ? 'the annotations that show while playing (Layers ▾)' : 'no annotations (they are hidden: L)';
+  return h('div', { class: 'box', id: 'clip-box' }, head,
+    row('Start', cut.a, false), row('End', cut.b, true),
+    h('p', { class: 'muted' }, `${num(secs, 1)} s of video${segs.length > 1 ? `, from ${segs.length} clips joined` : ''}${gap ? '; the time between clips is left out' : ''}.`),
+    h('div', { class: 'row' }, h('span', {}, 'Size'), h('select', { 'aria-label': 'Clip size', onchange: e => { A.ui.clip_size = e.target.value; A.saveUI(); } },
+      [['full', 'Full size, as filmed'], ['1080', 'At most 1080 high']].map(([k, n]) => h('option', { value: k, selected: k === (A.ui.clip_size || 'full') }, n)))),
+    h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: A.ui.clip_srt !== false, onchange: e => { A.ui.clip_srt = e.target.checked; A.saveUI(); } }),
+      'Subtitle file (.srt): flight, UTC and local time, position, camera height and heading'),
+    h('p', { class: 'muted' }, `Re-encoded from the originals, starting and ending on those exact frames, with ${anns} and the picture adjustments that show while playing.`),
+    h('div', { class: 'row' }, h('button', { class: 'primary', disabled: busyNow || !segs.length, onclick: e => busy(e.target, async () => { try { await exportClip(A); } finally { job.stage = null; setCut(A, cutOf(A)); } }) }, 'Export clip…'),
+      busyNow ? h('button', { onclick: () => { job.stop = true; if (job.id && job.stage === 'encoding') api(`job/${job.id}`, null, 'DELETE').catch(() => {}); } }, 'Stop') : null,
+      h('button', { disabled: busyNow, onclick: () => setCut(A, null) }, 'Clear')),
+    h('p', { class: 'muted', id: 'clip-progress', 'aria-live': 'polite' }, job.text));
+}

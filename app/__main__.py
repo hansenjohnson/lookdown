@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import os
 import shutil
 import subprocess
@@ -12,7 +11,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from . import __version__, branding
+from . import PYTHON_TESTED, __version__, branding, python_supported
 
 
 def browsers() -> list[Path]:
@@ -52,9 +51,22 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--version", action="version", version=f"{branding.NAME} {__version__}")
     a = ap.parse_args()
-    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    logging.getLogger("libav").setLevel(logging.ERROR)
+    from . import diag, instance
+    from .config import setup_logging
+    setup_logging(a.verbose)
+    diag.setup_crash_log()
+    if not python_supported():
+        lo, hi = (".".join(map(str, v)) for v in PYTHON_TESTED)
+        print(f"Warning: {branding.NAME} is tested with Python {lo} to {hi}, and this is Python {sys.version.split()[0]}. "
+              "If it misbehaves, delete the .venv folder beside the start file and open the start file again.")
     url = f"http://127.0.0.1:{a.port}/"
+    if not instance.acquire(a.port, wait_s=2):            # one copy per computer: open a window onto the one running
+        other = instance.running() or {}
+        there = f"http://127.0.0.1:{other.get('port', a.port)}/"
+        print(f"{branding.NAME} is already running on this computer ({there}). Opening its window.")
+        if not a.no_browser:
+            show(there)
+        return
     if running(a.port):
         print(f"{branding.NAME} is already running. Opening its window.")
         if not a.no_browser:
@@ -78,6 +90,7 @@ def main():
                 app.project = Project.load(Path(last))
             except ProjectError:
                 pass
+    diag.log_startup(str(app.project.folder) if app.project else None)
     print(f"{branding.NAME} {__version__} is running at {url}\nKeep this window open while you work. Close it, or press Ctrl+C, to quit.")
     built = app.build()
     if not a.no_browser:
@@ -89,6 +102,8 @@ def main():
         web.run_app(built, host="127.0.0.1", port=a.port, print=None, access_log=None)
     except OSError as e:
         sys.exit(f"Port {a.port} is in use by another program ({e.strerror}). Try: python -m app --port {a.port + 1}")
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":

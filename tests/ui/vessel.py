@@ -1,0 +1,44 @@
+"""The survey vessel: its clock check in Sync, its timeline feeds and points, the boat on the 2D and 3D maps, and the
+vessel's columns in the steps. Uses the project the main walkthrough made."""
+from playwright.async_api import async_playwright
+
+import lib
+from lib import check
+
+
+async def main():
+    lib.start()
+    async with async_playwright() as p:
+        b, P = await lib.browser(p)
+        pg, js = P.pg, P.js
+        await P.open_test_project()
+        v = await js("[__app.flight.vessel?.path, __app.series?.vessel?.track.utc.length > 0]")
+        check(v == ["effort/2026-08-14-CWI-NEA.csv", True], "the flight's vessel track", v)
+        await P.top("Setup"); await P.sub("Sync"); await P.wait(800)
+        box = await pg.locator('#side-body h3:text-is("Survey vessel") + .box').inner_text()
+        check("Launch" in box or "launch" in box, "the launch check in Sync", box[:200])
+        await js("__app.viewer.seek(61.5)"); await P.wait(1500)
+        await pg.click("#feeds-btn"); await P.wait(400)
+        check(await js("getComputedStyle(document.getElementById('feeds-menu')).overflowY") == "auto", "the feeds menu scrolls")
+        await pg.locator('#feeds-menu label:has-text("Vessel track points") input').check(); await P.wait(400)
+        await pg.keyboard.press("Escape"); await pg.mouse.click(5, 5); await P.wait(300)
+        await js("__app.timeline.setView(__app.timeline.now-60, __app.timeline.now+60)"); await P.wait(400)
+        hit = await js("(()=>{const t=__app.timeline,h=t.hits.find(q=>q.m.it?.vessel),r=t.c.getBoundingClientRect();return h?[r.left+h.x,r.top+h.y,h.m.u0]:null})()")
+        check(hit, "vessel points on the timeline")
+        if hit:
+            await pg.mouse.click(hit[0], hit[1]); await P.wait(2000)
+            check(abs(await js("__app.utc0(__app.clip)+__app.viewer.t") - hit[2]) < 1, "a click on a point goes to it")
+        check(await js("__app.map.boat.getLayers().length") > 0, "the boat on the map")
+        await js("__app.map.survey()"); await P.wait(600)
+        await P.shot("vessel_map", ".pane:has(#map)")
+        rows = await js("__app.ann.fol.rows.map(r=>r.vessel_whale_m)")
+        check(any(x is not None for x in rows), "the steps measured from the vessel", rows)
+        await pg.click('button:text-is("3D")'); await P.wait(4000)
+        check(await js("__app.map.d3 ? __app.map.d3.G.boat.children.length : 0") > 0, "the boat in 3D")
+        await P.shot("vessel_3d", ".pane:has(#map)")
+        check(not P.errors, "no errors in the page", P.errors)
+        await b.close()
+
+
+if __name__ == "__main__":
+    lib.run(main)

@@ -2,7 +2,9 @@
 import asyncio
 import io
 import json
+import os
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -29,7 +31,7 @@ def test_every_frame_is_the_right_one(tmp_path, make_video, name, bf):
     f = media.FrameSource(make_video(tmp_path / name, bframes=bf))
     assert len(f) == 90
     for n in (0, 1, 2, 60, 61, 24, 25, 26, 89, 50, 3):            # forwards, backwards and across key frames
-        assert level(f.jpeg(n)) == n
+        assert level(f.image(n)) == n
         assert f.time_of(n) == pytest.approx(n / 30, abs=1e-4)
         assert f.frame_at(f.time_of(n)) == n and f.frame_at(f.time_of(n) + 0.02) == n
 
@@ -41,7 +43,7 @@ def test_playback_copy_lines_up(tmp_path, make_video):
     media.make_proxy(src, out, seen.append, threading.Event())
     a, b = media.FrameSource(src), media.FrameSource(out)
     assert len(a) == len(b) and b.s.codec_context.width == 1280 and seen[-1] == 1.0
-    assert all(abs(a.time_of(n) - b.time_of(n)) < 1e-3 and level(b.jpeg(n)) == n for n in (0, 7, 31, 39))
+    assert all(abs(a.time_of(n) - b.time_of(n)) < 1e-3 and level(b.image(n)) == n for n in (0, 7, 31, 39))
 
 
 def test_unfinished_copy_is_explained(tmp_path, make_video):
@@ -193,7 +195,7 @@ def test_server(tmp_path, data):
             async def post(path, body, method="POST"):
                 r = await c.request(method, "/api/" + path, json=body, headers=H)
                 return r.status, await r.json()
-            assert (await c.post("/api/project/close", json={})).status == 403                        # no header
+            assert (await c.post("/api/project/close", json={}, headers={"X-App": "0"})).status == 403                        # no header
             assert (await c.get("/api/state", headers={"Host": "evil.example"})).status == 403
             assert (await c.get("/api/state", headers={"Origin": "https://evil.example"})).status == 403
             assert (await c.get("/")).status == 200
@@ -203,12 +205,16 @@ def test_server(tmp_path, data):
             assert str(data) not in (home / "project.json").read_text()                       # the data folder is this computer's
             assert (await post("project/new", {"name": "my: TEST", "data_root": str(data)}))[0] == 400    # names are different
             assert r["projects"][0]["name"] == "My: test" and not r["projects"][0]["elsewhere"]
+            assert (await post("log", {"message": "TypeError: x is undefined", "stack": "at f (app.js:1:2)"}))[0] == 200     # errors in the page
             _, found = await post("scan", {})
             s, st = await post("flights", {"flights": found["flights"]})
             f = next(x for x in st["project"]["flights"] if "1B" in x["name"])
             cid = f["clips"][0]["id"]
             r = await c.get(f"/api/clip/{cid}/frame.jpg?t=2.0")
             assert r.headers["X-Frame"] == "60" and level(await r.read()) == 60
+            r = await c.get(f"/api/clip/{cid}/frame.png?t=2.0")                      # lossless, for measuring: the same frame
+            body = await r.read()
+            assert r.content_type == "image/png" and body[:4] == b"\x89PNG" and r.headers["X-Frame"] == "60" and level(body) == 60
             assert (await (await c.get(f"/api/clip/{cid}/step?t=2.0&by=-1")).json())["frame"] == 59
             r = await c.get(f"/api/clip/{cid}/video", headers={"Range": "bytes=0-99"})
             assert r.status == 206 and r.content_type == "video/mp4"
@@ -261,3 +267,179 @@ def test_editing_one_flight_keeps_the_others_worked_out(tmp_path, data):
     p.record(b)["clips"][0]["anchor"] = None              # a change made in place is seen too
     p.record(b)["log_nudge_s"] = 1.5
     assert p.flight(b) is not fb
+
+
+def test_a_clip_taken_out_and_found_again(tmp_path, data, make_video):
+    make_video(data / "2026-08-14" / "1B" / "DJI_0.MP4", n=60, created="2026-08-13T20:41:00.000000Z")      # a day early: copied in by mistake
+    p = Project.new("T", data)
+    f = next(x for x in p.scan()["flights"] if x["folder"].endswith("1B"))
+    assert "DJI_0 is 24 hours from the other clips" in f["match_note"]
+    p.add_flights([f])
+    fid = p.data["flights"][0]["id"]
+    bad = next(c for c in p.record(fid)["clips"] if c["name"] == "DJI_0")
+    p.remove_clip(fid, bad["id"])
+    assert [c["name"] for c in p.record(fid)["clips"]] == ["DJI_1"]
+    with pytest.raises(ProjectError, match="only clip"):
+        p.remove_clip(fid, p.record(fid)["clips"][0]["id"])
+    got = p.rematch(fid)
+    assert got["log"]["path"].endswith("Aug-14th-2026-05-42PM-Flight-Airdata.csv") and got["tz_h"] == -3 and "hours from" not in (got["match_note"] or "")
+    assert p.reload_flight(fid) == {"added": ["DJI_0"], "changed": [], "missing": []}     # it can be had back
+    assert {c["name"] for c in p.record(fid)["clips"]} == {"DJI_0", "DJI_1"}
+    p.remove_clip(fid, next(c for c in p.record(fid)["clips"] if c["name"] == "DJI_0")["id"])
+    make_video(data / "2026-08-14" / "1B" / "DJI_1.MP4", n=330, fps=30)                                    # the file changed
+    assert p.reload_flight(fid) == {"added": ["DJI_0"], "changed": ["DJI_1"], "missing": []}
+    assert p.record(fid)["clips"][-1]["media"]["frames"] == 330 or any(c["media"]["frames"] == 330 for c in p.record(fid)["clips"])
+
+
+def test_the_x5s_share_of_width_follows_the_frame_rate(tmp_path, data):
+    p = Project.new("T", data)
+    p.add_flights([dict(f, platform="dji_inspire2_x5s_25mm") for f in p.scan()["flights"]])
+    fid = p.data["flights"][0]["id"]
+    rec = p.record(fid)
+    c = rec["clips"][0]
+    for fps, used in (([30000, 1001], 1.0), ([60000, 1001], 0.7273), ([24, 1], 1.0), ([50, 1], 0.7273)):
+        c["media"]["fps"] = fps
+        assert p.flight(fid).lens(c)["used_width"] == used
+    full = p.flight(fid).camera(c).f
+    p.update_flight(fid, {"camera": {"used_width": 0.9}})                 # set for the flight: every clip, whatever its rate
+    assert p.flight(fid).lens(c)["used_width"] == 0.9 and "used_width_by_fps" not in p.flight(fid).lens(c)
+    p.update_flight(fid, {"camera": {"focal_mm": 25.5}})                  # another value changed: the share stays by frame rate
+    assert p.flight(fid).lens(c)["used_width"] == 0.7273 and p.flight(fid).camera(c).f == pytest.approx(full * 25.5 / 25)
+    mavic = {**c, "media": {**c["media"], "fps": [30000, 1001]}}
+    p.update_flight(fid, {"platform": "dji_mavic3", "camera": None})
+    assert p.flight(fid).lens(mavic)["used_width"] == 1.0
+
+
+def test_frames_and_clips_as_shown(tmp_path, data):
+    """A saved frame is the original's, with the page's drawing over it and the camera in its metadata; a clip has
+    exactly the frames asked for, the drawing where it was sent, and a subtitle file at most every 0.5 s."""
+    marked = Image.new("RGBA", (320, 180), (0, 0, 0, 0))
+    marked.paste((255, 0, 0, 255), (0, 0, 12, 12))
+    buf = io.BytesIO(); marked.save(buf, "PNG"); png = buf.getvalue()
+
+    async def go():
+        app = App()
+        async with TestClient(TestServer(app.build())) as c:
+            async def post(path, body, method="POST"):
+                r = await c.request(method, "/api/" + path, json=body, headers=H)
+                return r.status, await r.json()
+            await post("project/new", {"name": "Clips", "data_root": str(data)})
+            _, found = await post("scan", {})
+            _, st = await post("flights", {"flights": found["flights"]})
+            f = next(x for x in st["project"]["flights"] if "1B" in x["name"])
+            cid = f["clips"][0]["id"]
+            await post(f"clip/{cid}/anchor", {"t": 1.0, "reading": "5:41:51 PM"})
+            save = tmp_path / "chosen"; save.mkdir()
+            r = await c.post(f"/api/clip/{cid}/still?t=2.0&picture=" + json.dumps({"brightness": 100}) + "&folder=" + str(save), data=png, headers=H)
+            got = await r.json()
+            assert Path(got["path"]).parent == save
+            img = Image.open(got["path"])
+            a = np.asarray(img.convert("RGB"))
+            assert r.status == 200 and a[5, 5, 0] > 200 and a[5, 5, 1] < 60 and level(Path(got["path"]).read_bytes()) == 60
+            meta = json.loads(Path(got["path"]).with_suffix(".json").read_text())
+            assert meta["frame"] == 60 and meta["utc"].startswith("2026-08-14T20:41:52") and meta["annotations_drawn"] and img.getexif()
+            s, j = await post(f"flight/{f['id']}/clip", {"segments": [{"clip": cid, "a": 2.0, "b": 3.0}], "overlay": True, "srt": True, "folder": str(save)})
+            assert s == 200 and j["count"] == 30 and j["frames"][0]["n"] == 60 and j["frames"][-1]["n"] == 89
+            jid = j["job"]
+            assert (await c.post(f"/api/job/{jid}/overlay?i=0", data=png, headers=H)).status == 200
+            assert (await c.post(f"/api/job/{jid}/overlay?i=1&same=0", data=b"", headers=H)).status == 200
+            s, r = await post(f"job/{jid}/go", {})
+            for _ in range(300):
+                st = await (await c.get(f"/api/job/{jid}")).json()
+                if st["done"] or st["error"]:
+                    break
+                await asyncio.sleep(0.1)
+            assert st["done"], st
+            assert Path(st["result"]["video"]).parent == save
+            out = media.FrameSource(Path(st["result"]["video"]))
+            assert len(out) == 30 and level(out.image(0)) == 60 and level(out.image(29)) == 89
+            a0, a2 = (np.asarray(Image.open(io.BytesIO(out.image(n))).convert("RGB")) for n in (1, 2))
+            assert a0[5, 5, 0] > 180 and a0[5, 5, 1] < 90 and not (a2[5, 5, 0] > 180 and a2[5, 5, 1] < 90)   # drawn on 0 and 1 only
+            srt = Path(st["result"]["subtitles"]).read_text()
+            assert srt.count(" --> ") == 2 and "00:00:00,500 --> 00:00:01,000" in srt and "20:41:52.5 UTC · 17:41:52.5 local (UTC−3)" in srt and "1B · DJI_1" in srt
+    asyncio.run(go())
+
+
+def test_picture_adjustments_follow_css():
+    from app.clips import adjust
+    x = np.array([[[0, 128, 255], [10, 20, 30]]], np.uint8)
+    assert (adjust(x, {}, True) == x).all() and (adjust(x, {"invert": True}, True) == 255 - x).all()
+    assert (adjust(x, {"brightness": 200}, True)[0, 1] == [20, 40, 60]).all()
+    assert (adjust(x, {"saturate": 0}, True)[0, 0] == adjust(x, {"saturate": 0}, True)[0, 0][0]).all()       # gray
+    assert (adjust(x, {"gamma": 2}, True) == x).all() and (adjust(x, {"gamma": 2}, False) != x).any()        # gamma: paused frames only
+    from app.clips import out_size
+    assert out_size(3840, 2160, "1080") == (1920, 1080) and out_size(3840, 2160, "full") == (3840, 2160) and out_size(1280, 720, "1080") == (1280, 720)
+
+
+def test_native_dialogs_as_spyhop(monkeypatch, tmp_path):
+    """The computer's own dialogs: AppleScript on a Mac, PowerShell on Windows; a cancel is None; none here raises Unavailable."""
+    import subprocess
+    from app import native
+    ran = []
+
+    def fake(cmd, out="", code=0):
+        def run(c, **k):
+            ran.append(c)
+            return subprocess.CompletedProcess(c, code, stdout=out, stderr="")
+        return run
+    monkeypatch.setattr(native.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(native.subprocess, "run", fake(None, str(tmp_path) + "/\n"))
+    assert native.choose_folder(str(tmp_path / "gone" / "deeper"), 'Save "it" in') == str(tmp_path)
+    assert ran[-1][0] == "osascript" and f'POSIX file "{tmp_path}"' in ran[-1][2] and 'Save \\"it\\" in' in ran[-1][2]   # the nearest folder there
+    monkeypatch.setattr(native.subprocess, "run", fake(None, "", 1))
+    assert native.choose_save(str(tmp_path), "a.mp4") is None                     # cancelled
+    monkeypatch.setattr(native.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(native.subprocess, "run", fake(None, "C:\\x\\a.csv\r\n"))
+    assert native.choose_save(str(tmp_path), "a.csv", "Save the table as") == "C:\\x\\a.csv"
+    assert ran[-1][0] == "powershell" and "SaveFileDialog" in ran[-1][-1] and "TopMost" in ran[-1][-1] and "OverwritePrompt" in ran[-1][-1]
+    monkeypatch.setattr(native.platform, "system", lambda: "Linux")
+
+    def missing(c, **k):
+        raise FileNotFoundError(c[0])
+    monkeypatch.setattr(native.subprocess, "run", missing)
+    with pytest.raises(native.Unavailable):
+        native.choose_folder(None)
+
+
+def test_one_copy_per_computer(tmp_path, monkeypatch):
+    """A second start finds the lock held, and where the first one runs."""
+    import subprocess
+    import sys
+    from app import instance
+    monkeypatch.setenv("APP_SETTINGS_DIR", str(tmp_path))
+    other = [sys.executable, "-c", "import json; from app import instance; print(json.dumps([instance.acquire(9999), instance.running()]))"]
+    env = {**os.environ, "APP_SETTINGS_DIR": str(tmp_path), "PYTHONPATH": str(Path(__file__).parents[1])}
+    assert instance.acquire(8771)
+    try:
+        got = json.loads(subprocess.run(other, capture_output=True, text=True, env=env, check=True).stdout)
+        assert got[0] is False and got[1]["port"] == 8771
+    finally:
+        instance.release()
+    assert json.loads(subprocess.run(other, capture_output=True, text=True, env=env, check=True).stdout)[0] is True   # freed when it stops
+
+
+def test_diagnostics_and_copies_for_reading(tmp_path, data):
+    """Save diagnostics: logs, settings and versions, never annotations. Background work reads a copy of the annotations."""
+    import zipfile
+    from app.annotations import AnnotationError
+
+    async def go():
+        app = App()
+        async with TestClient(TestServer(app.build())) as c:
+            await c.post("/api/project/new", json={"name": "D", "data_root": str(data)}, headers=H)
+            s = app.need().store((await (await c.post("/api/flights", json={"flights": (await (await c.post("/api/scan", json={}, headers=H)).json())["flights"]},
+                                                      headers=H)).json())["project"]["flights"][0]["id"])
+            s.add_animal("A")
+            snap = s.frozen()
+            s.add_animal("B")
+            assert [a["label"] for a in snap.data["animals"]] == ["A"]
+            with pytest.raises(AnnotationError):
+                snap.save()
+            r = await (await c.post("/api/diagnostics", json={"folder": str(tmp_path)}, headers=H)).json()
+            assert "path" in r, r
+            names = zipfile.ZipFile(r["path"]).namelist()
+            assert "system.json" in names and "project/project.json" in names and "project/data_folder.txt" in names
+            assert not [n for n in names if "annotations/" in n or n.endswith((".MP4", ".mp4"))]
+            info = json.loads(zipfile.ZipFile(r["path"]).read("system.json"))
+            assert info["packages"]["aiohttp"] and info["version"]
+    asyncio.run(go())

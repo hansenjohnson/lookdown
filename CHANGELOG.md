@@ -2,6 +2,121 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.22.0 — 2026-12-30
+
+- **A user guide** (`docs/USER_GUIDE.md`), also in the program under **Settings › Guide**, with its contents and links between sections. It starts with a quick start that takes one flight from video to export, then covers projects, setup and the clocks, watching the video, follows, body condition, calibration, Metrics, export, the survey vessel, settings, what to do when something goes wrong, and what to know about the numbers.
+- **What's new** in About: this changelog. About also leads to the guide.
+- **README** is now an overview and how to install and update; the detail moved to the guide.
+
+## 0.21.0 — 2026-12-30
+
+Getting ready to publish, with practices from Spyhop. Nothing changes in how the program is used.
+
+- **Safer saving.** Every file is written beside its place under a unique name and swapped in whole, so it is never left half written. Project and annotation files keep a copy of their last good version beside them (`.<name>.bak`); if one is found damaged it is set aside (`.<name>.damaged-<time>`), the copy is used, and a notice says so. On Windows, saving over a file open in another program (Excel, say) tries again for a moment, then says what's wrong.
+- **One Lookdown per computer.** Starting it again while it runs opens a window on the running one, so two copies can't overwrite each other's work.
+- **Pinned packages.** `requirements.lock` holds the exact versions (with hashes) that were tested, for Python 3.10 to 3.14; the start files install from it, and again only when it changes, and warn when the Python is one that wasn't tested.
+- **Edits and background work don't trip over each other.** Metrics, tables, exports and suggestions read a copy of the annotations, so editing can go on while they run.
+- **Diagnostics.** The log starts with the versions of Python, the operating system and each package; a crash inside a package is written to `crash.txt`; **About › Save diagnostics…** saves a zip of these and the settings (no annotations or imagery) to send when reporting a problem.
+- **Tests.** The browser walkthroughs are kept in `tests/ui/` (run with `run_all.sh` over the example data; see its README). A security test sends every route the requests it must refuse. Tests are named by what they show.
+- **Removed:** reading annotation files from before 0.10 and projects from before 0.12, and turning old behaviors into moments. Before 1.0.0, files from older versions aren't converted.
+- `APP_NATIVE_DIALOGS=0` turns off the computer's own dialogs.
+
+## 0.20.0 — 2026-12-29
+
+- **The computer's own dialogs**, as Spyhop has them: the Finder's on a Mac (through AppleScript), Windows' own (through PowerShell, opened in front of the browser), or zenity or kdialog on Linux. A table or a clip is saved through a **Save as** dialog suggesting its name, which asks before replacing a file; Export… and Save frame, and choosing the data folder or a project's folder, use the folder dialog. Each starts where you last saved. Where none can be shown, the program's own folder picker is used, as before.
+
+## 0.19.0 — 2026-12-29
+
+- **Short and long distance units** (Settings › General): short distances (the animal's lengths and widths, and other measurements) and long distances (the vessel's distances, the map's ruler and 3D grid) have units of their own, so whales can be in feet and the vessel in nautical miles or yards. Long distance offers m, km, yd, nautical miles and miles.
+- **Exports ask where to save.** Export…, Save frame, Export clip and each table open a folder picker (which can make a new folder), starting where you last saved on this computer. Nothing goes into the project's folder any more. Tables are saved as files there, never replacing one already there; **Show the last export** opens the last folder saved to.
+
+## 0.18.0 — 2026-12-29
+
+- **The survey vessel's track.** The survey software's daily CSVs are found when the data folder is searched, and each flight is matched to the one that covers it (Setup › Sync shows it, and can change it). Only the time, latitude and longitude are read; the time zone comes from the time column's name ("TrkTime (ADT)"), or the times themselves, or else they're read as UTC with a note. Positions between fixes are interpolated but not across gaps, each with an uncertainty that grows between sparse fixes and in turns, and flags when turning or far from a fix. A faster track (fixes every second) works the same, more precisely.
+- **The vessel relative to the drone and the whales.** Along the flight: the vessel's speed and course over ground, its distance from the drone along the surface, the bearings each way, its course relative to the drone and its speed toward it. At each follow step: distance to the whale, bearing from the vessel, where the vessel is relative to the whale's heading, its course relative to the whale and its speed toward it. In `steps.csv`, each follow's closest approach and median distance in `follows.csv`, and a new `vessel.csv` (every second; also on its own in the Export tab). New measures are one line each (docs/DEVELOPERS.md).
+- **Takeoff and landing check** (Setup › Sync): how far the drone's GPS was from the vessel's track when it left and when it landed, and the vessel clock correction where along the track it came closest suggests, when the vessel was moving, with a button to apply it when both agree. A clock correction can also be typed.
+- **On the timeline:** feeds for each measure under **Show ▾ › Vessel** (vessel to drone and vessel to whale shown at first), and **Vessel track points**, a mark at each fix that goes to that moment. **Show ▾** groups its feeds and scrolls when the list is long, opening upward from the timeline; the Layers and Picture menus scroll too.
+- **On the maps:** the vessel's track (dashed, with a dot at each fix that goes to that moment) and a boat at its position, turned to its course, in 2D and 3D, each a layer of its own.
+
+## 0.17.0 — 2026-12-29
+
+- **Save frame**, above the video and in the Export tab: the frame on screen as it looks in the program, from the original at full resolution, with the picture adjustments and the annotations shown (none when they're hidden), as a JPEG with the camera's position, height and pointing in its EXIF and XMP metadata and a JSON file beside it. In the project's `exports/frames/`.
+- **Clips of the video** (Export tab). **Mark a clip from here** puts start and end bars on the timeline, which can be dragged; **I** and **O** set them at the frame on screen. **Export clip** re-encodes the stretch from the originals (H.264, full size or at most 1080 high), starting and ending on the exact frames and joining clips when it spans more than one, with the annotations and picture adjustments that show while playing. A subtitle file (`.srt`) beside it gives the flight, UTC and local time, position, camera height and heading, as often as the log has them, every 0.5 s at most. In `exports/clips/`; it runs in the background and can be stopped.
+
+## 0.16.0 — 2026-12-29
+
+A clean-up before release: nothing new to do, less that isn't used, and documents that say what the program does now.
+
+- **Fixed:** Export › Widths (the CSV on its own) had lost step with its columns since 0.15; it now comes from the same code as the full export.
+- **Removed what can't be made any more:** the head length and "other" measurement types (body condition and calibration remain), the "found in the picture" flag on widths and its `found_in_picture` column (edge finding went in 0.13), the `curve` column and setting (a body condition midline is always a smooth curve), and unused code and styles left from the Data tab, the start screen and edge finding.
+- **Documents:** README's follow section now has the step table; the developer notes list every part of the program, the rules it keeps (a measurement says what it measured; American spelling) and what to check before a release. In-program text that named old tabs or removed features is corrected.
+- `pyproject.toml` takes its dependencies from `requirements.txt`.
+
+## 0.15.0 — 2026-12-29
+
+- **Side views measure heights, between the landmarks they can see.** The landmark table has a **Midline** column: tick the landmarks the midline runs through, and it runs from the first to the last. From the top the default is rostrum tip, blowholes, insertion and fluke notch; from the side it is rostrum tip and insertion (the fluke notch can't be seen, and the blowholes are on the back). Choosing a side under Orientation changes it, and ticking or unticking makes the midline again from the landmarks.
+- **Every body condition measurement says what it measured**: its view (top or side), whether its measures across are widths or heights, the landmarks its midline runs through, and those its length runs between. All of it is in `measurements.csv`, `widths.csv` and `averages.csv` (`view`, `cross_measure`, `midline_through`, `length_from`, `length_to`, `body_condition`), and the Body Condition list shows each one's orientation and length.
+- **Only views from the top from rostrum tip to fluke notch count as body length and body condition.** Others have no volume, surface area or BAI, and are averaged on their own in Metrics and `averages.csv`, one group per view and length. Converting between them is left to analysis elsewhere.
+- **Renamed:** "Peduncle, narrowest point" is **Insertion** (columns `insertion_pct`, `insertion_m`; percents are of the measurement's own length); **Lying** is **Orientation**.
+
+## 0.14.0 — 2026-12-29
+
+- **View table**, beside each follow in Annotate › Follow: its steps in order (time, state, what was marked, heading, flags with the reason on hover), each with the behaviors that belong to it, the ones nearest it in time, with how long after (+) or before (−) the step they were. A step with a behavior but nothing marked yet is shown too. Click a step to go to it (without opening the follow), **Edit** to open the follow at that step, **⇤** to move a behavior to the frame on screen, **×** to delete one. The step on screen is highlighted.
+- **The Data tab is gone.** What it had that wasn't elsewhere (each step, with flags; behaviors, with ⇤) is in the step table; follows and measurements are listed in Annotate; every table is in Export. Picking a behavior or measurement on the timeline or map now opens its own tab in Annotate.
+- **American spelling throughout** (behavior, center, neighbor, gray), in the program, its exports and its documents. The point names in `points.csv` say "width 3 center".
+
+## 0.13.0 — 2026-12-29
+
+- **One list of every follow, and of every body condition measurement**, of every animal, with an Animal column (and its catalog ID); the animal no longer has to be chosen first to see what was done. The animal is chosen in the box that starts a new follow or measurement, and an open follow or measurement shows its animal, which can be changed there (a follow takes its steps and behaviors with it).
+- **Clicking a measurement in a list goes to its frame and shows it there**, without opening it; **Edit** opens it (Body Condition and Calibration). Deleting from a list asks first.
+- **Landmarks:** the left fluke tip now comes before the right (keys 7 and 8), as the eyes do.
+- **Timeline:** a follow's states fill its lane, and lie within its dashed outline: each step's state runs from that step to the next, not from half a step before (which put the first one before the follow's start). An open follow's outline reaches its last step.
+- Version numbers: changes like these now come as 0.x.0 versions; team mode will come later, when asked for.
+
+## 0.12.6 — 2026-12-29
+
+- **Background**, a fifth, optional stage of a body condition measurement, after Grades: points on water only, near the whale, as examples of what isn't whale for training a model to find edges later. Five are placed at random outside the outline (three within about a body width, two farther out, apart from each other and inside the picture), to drag off anything that isn't water; click to add more (up to 20), X or Delete to take one out, **New random points** to start again. They're placed on the water like the other points and exported in `points.csv` (background 1…), with a count in `measurements.csv` (`background_points`, beside the new `widths_mirrored`). They don't affect completeness or results.
+
+## 0.12.5 — 2026-12-29
+
+- **Midline points are added and taken out**, like the knots of a smoothing spline. The midline now starts from the landmarks alone (rostrum tip, blowholes, peduncle, fluke notch), which keeps it as stiff as a whale; it used to start with a point every 10%, each of which let the line bend on its own. Click on the line to add a point there and drag it; click a point, then X or Delete, to take it out (the landmarks stay). **A point every 10%**, **Landmarks only** and **Make again** do it all at once.
+- **Edge finding is taken out** (Find edges, the body and water samples, and Find width edges automatically): it wasn't reliable enough. Widths start at the width template and are placed by hand; mirroring stays.
+
+## 0.12.4 — 2026-12-29
+
+- **Widths start from a width template**, not 2 m: a width for each place along the body as a share of body length, scaled by the midline's length. The published values are southern right whale mothers late in pregnancy, read off Christiansen et al. (2022), Fig. 5B, with 90% set to 85%'s value and 95% to 70%'s for the flukes. It's in the definitions (Settings › Annotations › Width template), to edit, add rows to, or put back.
+- **Edge samples:** on Landmarks, a circle on the whale's back (B) and one on the water beside it (O). **Find edges** then finds where each width stops looking like the body and starts looking like the water, which pale callosities, glints and ripples don't throw off (on a test picture it found the edge to the pixel). Without samples it uses brightness, as before.
+- **Find width edges automatically** (Settings › General, off by default) places the widths from the picture as soon as they're made.
+- **Mirror** a width, or all of them (M), copying one side onto the other. The sides are named for the animal (its left and right, seen from above or below). Mirrored widths count in Metrics and are marked: in the tab, on the picture, and as `mirrored_onto` in the widths CSV.
+- **Project › Current and Saved:** this project, and every project on this computer (the open one marked).
+- **The program's name and version** at the top right, leading to About; **About** starts with the file paths, now with the projects folder and the log file.
+- **A log file** (Settings folder › logs › log.txt, the last few MB): start-up details, what was done, refusals, errors with their tracebacks, crashes, and errors in the page. No file contents or annotations go in it.
+- Fixed: on a whale lying on its side, wording of mirrored sides.
+
+## 0.12.3 — 2026-12-29
+
+- **Lossless frames while measuring.** On Body Condition and Calibration, paused frames now come as lossless PNG at full resolution (every pixel as decoded from the original) instead of JPEG. Elsewhere they stay JPEG, which is quicker to step through. Settings › General › **Lossless frames while measuring** turns it off (on by default), and both tabs say which is in use. The frames kept in memory for stepping are now limited to 150 MB, as a 4K PNG can be about 20 MB.
+
+## 0.12.2 — 2026-12-29
+
+- **The Inspire 2's scale follows the video mode.** The X5S uses the whole width of its sensor for video at up to 30 fps, and the central 72.7% at 48–60 fps. The profile assumed 72.7% for all video (it had been checked on a 1080p 59.94 fps flight), so 4K 29.97 fps clips measured about 27% short (a 4.1 ft rod read 2.9 ft). The share of width is now chosen for each clip by its frame rate. Setup › Camera shows which, and a value typed there still applies to the whole flight; leave it empty to go by frame rate. Changing one lens value no longer fixes the others for the flight.
+- **A warning when calibration is off:** if a flight's calibration objects measure more than 5% from their known length on average, Setup › Flight and Annotate › Calibration say so, and the measurement is shown in red. The calibration check in Setup › Camera works again (it never found the measurements).
+- **Playback copies are made in the background** as soon as a flight is opened (the clip on screen first, then the rest), so Play is usually ready when wanted. Play says Waiting or how far it has got. They are made about 25% faster, use half the processor so stepping stays quick, and are lighter for the browser to play.
+- **Smoother playback with picture adjustments:** midtones (gamma) and sharpening took about 35 ms a frame to draw and dropped frames; they now show on paused frames only, and brightness, contrast, saturation, hue and invert still show while playing.
+
+## 0.12.1 — 2026-12-29
+
+- **Body condition, in a new order** (Annotate › **Body Condition**, which was Measure). **New measurement** (W) starts with the **landmarks**, now including the **rostrum tip** and **fluke notch** (keys 1–8). The **midline** is then made from them: a smooth curve from the rostrum tip to the fluke notch through the blowholes and peduncle, with a point every 10% of the length to drag onto the middle of the back. It passes through every point (a spline, which replaces the Bézier curve and the setting for it). Moving a landmark it runs through moves it too.
+- **Widths** start shown 2 m across and dashed, until their ends are placed. **Find edges** is no longer used by itself: it's there to ask for.
+- **Grades:** each grade can be opened to show what 1, 2 and 3 mean.
+- **No results while measuring.** Body condition results are only in Metrics, and only for **complete** measurements (a midline and every grade); Metrics says how many were left out. The tab shows each measurement's progress instead. **Lying** is set on the measurement, once it's made.
+- **Calibration** has its own tab (Annotate › **Calibration**, key C). Head length and other named lines are no longer made (any already made are still read).
+- **An Export tab** holds everything that leaves the program: the detailed export (Export…), each table as CSV, and the frame table. It left Setup › Flight, the Data tables and Metrics.
+- **No opening screen.** With no project open, the window shows the Project tab to open or create one.
+- **A flight's clips can be fixed:** take a clip out (× in Setup › Flight), **Look for clips again** (reads the flight's folder again, adding videos that are in no flight and reading changed ones again), and **Match again** in Setup › Sync. Finding flights marks a clip hours away from the rest of its folder.
+- **Maps:** the 2D coastline is right at world scale (land crossing the 180° meridian was drawn across the map, and Antarctica closed with a line); a **Survey** button zooms to the whole flight; the heading label is gone (the arrow stays).
+- **Hidden means hidden:** with annotations hidden (L), nothing is drawn but the measurement being worked on; a step picked earlier no longer stays on the frame after moving on.
+
 ## 0.12.0 — 2026-12-28
 
 - **Projects are kept in Lookdown's own folder**, as in Spyhop: a new project needs only a name and the data folder. Everything made while working is in the project's folder: `project.json`, annotations, exports, and a `cache/` folder (what was read from the data folder, and the picture's movement for matching logs, which used to be kept per computer). Playback copies stay on each computer.
@@ -42,7 +157,7 @@ The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINO
 
 ## 0.11.0 — 2026-12-28
 
-- **The map in 3D:** the **3D** button in the map pane shows the flight in three dimensions, for checking geometry: the drone's path at its height (this clip's part thicker), lines straight down to the sea, the drone now, rays from it through the corners of the frame, and the part of the frame that reaches the water (stopping at the horizon). Follow steps, headings, behaviours and measurements lie on a flat sea with a grid and the offline coastline. Drag to turn, right-drag to move, scroll to zoom; a compass shows north. **Whole flight** goes back to the overview; **Follow drone** keeps close behind the drone. Hover the track to see the time and height there, click it to go there, and click a mark to open it. Heights are true to scale. Distances are best judged on the 2D map, which the button goes back to. It works offline (three.js is included) and is remembered on each computer.
+- **The map in 3D:** the **3D** button in the map pane shows the flight in three dimensions, for checking geometry: the drone's path at its height (this clip's part thicker), lines straight down to the sea, the drone now, rays from it through the corners of the frame, and the part of the frame that reaches the water (stopping at the horizon). Follow steps, headings, behaviors and measurements lie on a flat sea with a grid and the offline coastline. Drag to turn, right-drag to move, scroll to zoom; a compass shows north. **Whole flight** goes back to the overview; **Follow drone** keeps close behind the drone. Hover the track to see the time and height there, click it to go there, and click a mark to open it. Heights are true to scale. Distances are best judged on the 2D map, which the button goes back to. It works offline (three.js is included) and is remembered on each computer.
 
 ## 0.10.1 — 2026-12-28
 
@@ -62,14 +177,14 @@ The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINO
 
 Annotating in two tabs, Follow and Measure, and a detailed export. Annotations made with 0.9 can't be carried over: each flight's old annotations file is kept beside the new one as `<flight>.before-0.10.json`.
 
-- **Annotate › Follow.** No set order: at each step, mark what can be seen, each with its own key and button. **A Z V** state (carried on from the step before); **1 2 3** rostrum tip, blowholes, fluke notch; **4** other points with a name of their own, offered again so they can be followed; **H** one heading line down the midline, drawn from the head end; behaviours at their own frame (**B** blow, **F** flukes out, **M** mouth open, **P** flipper slap, **X** head push, **O** other, named), each belonging to the nearest step; a note. Anything not marked counts as not seen. **Enter** saves and goes on; nothing goes on by itself. Confidence is gone.
+- **Annotate › Follow.** No set order: at each step, mark what can be seen, each with its own key and button. **A Z V** state (carried on from the step before); **1 2 3** rostrum tip, blowholes, fluke notch; **4** other points with a name of their own, offered again so they can be followed; **H** one heading line down the midline, drawn from the head end; behaviors at their own frame (**B** blow, **F** flukes out, **M** mouth open, **P** flipper slap, **X** head push, **O** other, named), each belonging to the nearest step; a note. Anything not marked counts as not seen. **Enter** saves and goes on; nothing goes on by itself. Confidence is gone.
 - **Every mark on its own:** click a mark to select it; drag to move it, Delete removes just it, or remove it in the panel.
 - **Annotating only within a follow or a measurement:** the loose point, line and event tools are gone. Tail beats, surfacing and dive events are gone too: surfacings and dives come from the states.
-- **Follow metrics:** time above, below and out of view; behaviours as counts and rates per minute of follow and per minute in view; surfacings and dives as runs of steps (incomplete where they touch the follow's ends or a step out of view). A step's position is its blowholes, else rostrum tip, else fluke notch, and speeds only join steps that marked the same part.
+- **Follow metrics:** time above, below and out of view; behaviors as counts and rates per minute of follow and per minute in view; surfacings and dives as runs of steps (incomplete where they touch the follow's ends or a step out of view). A step's position is its blowholes, else rostrum tip, else fluke notch, and speeds only join steps that marked the same part.
 - **Annotate › Measure,** of an animal or a calibration object. **Body condition** (W): the midline from rostrum tip to fluke notch (a smooth Bezier curve if wanted), then landmarks (blowholes, eye callosities, narrowest peduncle, fluke tips), then widths every 5% (adjustable), skippable, then the seven quality grades of Christiansen et al. (2018). **Head length** (K, rostrum tip to blowholes), **other** named measurements (E), and **calibration objects** (C): a rod (1.24 m), a vessel's beam, an object on deck, or others with known lengths.
 - **Body condition metrics** as CollatriX works them out: body volume (circular or elliptical frustums), surface area and body area index (parabola or trapezoids), with methods and ranges in Settings › Annotations. Averages per animal leave out measurements graded 3 (adjustable).
 - **On the picture:** points are open rings with a dot at the exact pixel; calibration objects are plain segments; each width shows its total and each side's distance from the midline.
-- **Export** (Metrics): a folder of follows, steps, every step point, behaviours and state runs, and measurements with every point in pixels and on the water, widths, landmarks, body condition and grades, per-animal averages and calibration errors; for each measurement the frame at full resolution with camera height, focal length, pixel size and pointing in EXIF and XMP (drone-dji names), a JSON file beside it, and an annotated copy.
+- **Export** (Metrics): a folder of follows, steps, every step point, behaviors and state runs, and measurements with every point in pixels and on the water, widths, landmarks, body condition and grades, per-animal averages and calibration errors; for each measurement the frame at full resolution with camera height, focal length, pixel size and pointing in EXIF and XMP (drone-dji names), a JSON file beside it, and an annotated copy.
 - The timeline's whale lane rows are Follow, Track, Behaviors and Measurements; calibration objects have a lane of their own.
 
 ## 0.9.0 — 2026-12-27
@@ -81,7 +196,7 @@ Control over what the video shows, a better picture, and more quality flags.
 - **Heading of a Body length** now points to the rostrum, its first point, on the video, the map and in exports. Lines drawn from the head (those starting at the follow's head point) are treated this way; Measure and Head heading still point to their second end.
 - **Map ruler:** Measure on the map, for distances and bearings.
 - **Whale lanes:** rows are now Follow, Track, Events (blows and every other event) and Measurements.
-- **New step flags:** *camera tilting* (pitch changing faster than 10°/s) and *camera turning* now look at the 1.5 s before each step as well as the moment itself, since a sudden gimbal move just before can still throw the position off; *off track by X m* marks a position well off the midpoint of the steps either side: more than 5 times the follow’s typical step-to-step scatter, and at least 1 m (only the worst of three neighbouring steps, since one bad position moves its neighbours’ midpoints too). The steps CSV has camera_turn_dps, camera_tilt_dps and off_track_m.
+- **New step flags:** *camera tilting* (pitch changing faster than 10°/s) and *camera turning* now look at the 1.5 s before each step as well as the moment itself, since a sudden gimbal move just before can still throw the position off; *off track by X m* marks a position well off the midpoint of the steps either side: more than 5 times the follow’s typical step-to-step scatter, and at least 1 m (only the worst of three neighboring steps, since one bad position moves its neighbors’ midpoints too). The steps CSV has camera_turn_dps, camera_tilt_dps and off_track_m.
 - The drawing of a line shows its length as you go.
 
 ## 0.8.0 — 2026-12-26
@@ -132,7 +247,7 @@ Bouts and metrics.
   - **confidence** (G good, Y fair, R poor) and a **note** (N)
   - Enter goes on, Backspace goes back, Delete clears the step. After the heading line it goes on by itself. Frame steps are fine: a step is saved at the frame on screen. **End bout here** marks where the animal leaves view.
   - The step before is drawn faintly, carried into this frame through the logs, and other animals' steps are shown faintly with their labels.
-- **Events for availability and behaviour:** Surfacing (a span you mark from the first roll to the last), Flukes out and Other part out (spans), Tail beat (marked when the flukes are closest to the surface), with Blow as before. New projects get these; older ones can add them in Settings › Annotations (**Add them**).
+- **Events for availability and behavior:** Surfacing (a span you mark from the first roll to the last), Flukes out and Other part out (spans), Tail beat (marked when the flukes are closest to the surface), with Blow as before. New projects get these; older ones can add them in Settings › Annotations (**Add them**).
 - **Data** (was Annotations): annotations and events as before, or **Bout steps**, one row per step with its state, position uncertainty, heading, speed, confidence, flags and note. Click a step to open it.
 - **Metrics** tab: per bout, swim speed (all, above and below water), net speed, turning rate, blows and blows per minute of bout, blow duration, time above water and rolls, surfacings (rolls, time above water and blows each, and whether the bout cut into it), flukes out, other parts out, and tail beat frequency. Exports: bouts, steps, surfacings and events CSV.
 - **Quality flags** on every step: oblique view, near the edge of the frame, drone moving or turning, short heading line, fair or poor confidence, position skipped. Every position has an estimated uncertainty (GPS, height, heading, tilt, click, timing), and every heading one too.

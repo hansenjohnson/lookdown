@@ -1,9 +1,62 @@
-// The map: the drone's track, where it is now, and what the camera sees. Works with no internet.
+// The map: the drone's track, where it is now, and what the camera sees; the survey vessel's track and where it is now.
+// Works with no internet.
 /* global L, topojson */
-import { h, fmt, num } from './util.js';
+import { h, fmt, num, vesselAt, vesselSegments } from './util.js';
 import { svgGlyph } from './glyphs.js';
 
+const VESSEL = '#6c3483';
+/** A boat seen from above, bow up, turned to its course. */
+export const boatSvg = (course, size = 26) => `<svg viewBox="0 0 26 26" width="${size}" height="${size}" style="transform:rotate(${course ?? 0}deg)">`
+  + `<path d="M13 1.5 C18 6 19 11 19 24 L7 24 C7 11 8 6 13 1.5 Z" fill="${VESSEL}" stroke="#fff" stroke-width="1.5"/>`
+  + '<rect x="10" y="12" width="6" height="7" rx="1" fill="#fff" opacity=".85"/></svg>';
 const icon = (html, size) => L.divIcon({ html, className: 'map-glyph', iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+
+/** Land that crosses the 180° meridian, made drawable on a flat map: each ring's longitudes made continuous (so Chukotka
+ * isn't filled across the Pacific), a ring that goes right round the world (Antarctica) closed along the pole instead of
+ * across the map, and a copy shifted by 360° of land near ±180°, so it shows on both sides. */
+function dateline(geo) {
+  const polys = [];
+  for (const f of geo.features) {
+    const g = f.geometry, list = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    for (const poly of list) {
+      const rings = poly.map(ring => {
+        const out = [ring[0].slice()];
+        for (let i = 1; i < ring.length; i++) {
+          let x = ring[i][0]; const prev = out[i - 1][0];
+          while (x - prev > 180) x -= 360;
+          while (x - prev < -180) x += 360;
+          out.push([x, ring[i][1]]);
+        }
+        const net = out[out.length - 1][0] - out[0][0];
+        if (Math.abs(net) > 180) {                     // round the world: close it along the nearer pole
+          const pole = out.reduce((a, p) => a + p[1], 0) / out.length < 0 ? -90 : 90, end = out[out.length - 1];
+          out.push([end[0], pole], [out[0][0], pole], out[0].slice());
+        }
+        return out;
+      });
+      let lo = Infinity, hi = -Infinity;
+      for (const [x] of rings[0]) { if (x < lo) lo = x; if (x > hi) hi = x; }
+      polys.push(rings);
+      if (hi > 150) polys.push(rings.map(r => r.map(([x, y]) => [x - 360, y])));        // land near the date line, on its other side too
+      if (lo < -150) polys.push(rings.map(r => r.map(([x, y]) => [x + 360, y])));
+    }
+  }
+  return { type: 'Feature', properties: {}, geometry: { type: 'MultiPolygon', coordinates: polys } };
+}
+
+/** The coast as lines, leaving out the edges where the data cuts land at ±180° or along a pole, which aren't coast. */
+function shore(g) {
+  const cut = (a, b) => (Math.abs(Math.abs(a[0] % 360) - 180) < 1e-6 && Math.abs(Math.abs(b[0] % 360) - 180) < 1e-6) || (Math.abs(a[1]) >= 89.9 && Math.abs(b[1]) >= 89.9);
+  const lines = [];
+  for (const poly of g.geometry.coordinates) for (const ring of poly) {
+    let cur = [ring[0]];
+    for (let i = 1; i < ring.length; i++) {
+      if (cut(ring[i - 1], ring[i])) { if (cur.length > 1) lines.push(cur); cur = [ring[i]]; } else cur.push(ring[i]);
+    }
+    if (cur.length > 1) lines.push(cur);
+  }
+  return { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: lines } };
+}
 
 export class MapView {
   constructor(el, onpick, base = 'land') {
@@ -11,12 +64,18 @@ export class MapView {
     this.m.attributionControl.setPrefix(false);
     L.control.scale({ imperial: false }).addTo(this.m);
     const land = L.layerGroup().addTo(this.m);
-    fetch('/static/vendor/land-10m.json').then(r => r.json()).then(t => L.geoJSON(topojson.feature(t, t.objects.land), { interactive: false, style: { color: '#8a8570', weight: 1, fillColor: '#e6e1cf', fillOpacity: 1 } }).addTo(land)).catch(() => {});
+    fetch('/static/vendor/land-10m.json').then(r => r.json()).then(t => {
+      const g = dateline(topojson.feature(t, t.objects.land));
+      L.geoJSON(g, { interactive: false, style: { stroke: false, fillColor: '#e6e1cf', fillOpacity: 1 } }).addTo(land);
+      L.geoJSON(shore(g), { interactive: false, style: { color: '#8a8570', weight: 1 } }).addTo(land);
+    }).catch(e => console.warn('coastline', e));
     const ocean = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 13, maxZoom: 24, attribution: 'Tiles © Esri' });
     this.bases = { land, ocean };
     this.layers = L.control.layers(null, { 'Coastline (offline)': land, 'Esri Ocean (internet)': ocean }).addTo(this.m);
     this.track = L.layerGroup().addTo(this.m); this.marks = L.layerGroup().addTo(this.m); this.heads = L.layerGroup().addTo(this.m); this.live = L.layerGroup().addTo(this.m);
+    this.vessel = L.layerGroup().addTo(this.m); this.boat = L.layerGroup().addTo(this.m);
     this.layers.addOverlay(this.marks, 'Annotations'); this.layers.addOverlay(this.heads, 'Current headings');
+    this.layers.addOverlay(this.vessel, 'Vessel track'); this.layers.addOverlay(this.boat, 'Vessel');
     this.base(base);
     this.onpick = onpick; this.last = {};
     new ResizeObserver(() => this.m.invalidateSize()).observe(el);
@@ -26,16 +85,23 @@ export class MapView {
   attach3d(d3) {
     const L_ = this.last;
     // every call to the 3D view goes through its safe(): an error shows on it, and the 2D map carries on
-    this.d3 = new Proxy(d3, { get: (t, k) => typeof t[k] === 'function' && ['setFlight', 'setMarks', 'at', 'cursor', 'home', 'closeIn', 'setOrient'].includes(k) ? (...a) => t.safe(() => t[k](...a)) : t[k],
+    this.d3 = new Proxy(d3, { get: (t, k) => typeof t[k] === 'function' && ['setFlight', 'setMarks', 'at', 'cursor', 'home', 'closeIn', 'setOrient', 'vesselAt'].includes(k) ? (...a) => t.safe(() => t[k](...a)) : t[k],
       set: (t, k, v) => { t[k] = v; return true; } });
     if (L_.flight) this.d3.setFlight(...L_.flight);
     if (L_.marks) this.d3.setMarks(L_.marks);
     if ('at' in L_) this.d3.at(L_.at);
+    if ('vessel' in L_) this.d3.vesselAt(L_.vessel);
   }
   setFlight(s, clips) {
     this.last.flight = [s, clips]; this.d3?.setFlight(s, clips);
-    this.track.clearLayers(); this.live.clearLayers(); this.cur = this.mark = null; this.s = s;
+    this.track.clearLayers(); this.live.clearLayers(); this.vessel.clearLayers(); this.boat.clearLayers(); this.cur = this.mark = null; this.s = s;
     if (!s) return;
+    const tr = s.vessel?.track;
+    if (tr?.utc.length) {             // the vessel's track: a dashed line (broken at gaps) and a dot at each fix, which goes to that moment
+      for (const seg of vesselSegments(tr)) L.polyline(seg, { color: VESSEL, weight: 1.5, dashArray: '5 4', interactive: false }).addTo(this.vessel);
+      tr.utc.forEach((u, i) => L.circleMarker([tr.lat[i], tr.lon[i]], { radius: 2.5, color: VESSEL, weight: 1, fillColor: '#fff', fillOpacity: 1 })
+        .bindTooltip(`Vessel fix, ${fmt.time(u, 1)}`).on('click', () => { if (!this.ruling) this.onpick(u); }).addTo(this.vessel));
+    }
     const pts = s.lat.map((a, i) => [a, s.lon[i]]);
     const line = L.polyline(pts, { color: '#4f7f99', weight: 1.5 }).addTo(this.track);
     L.polyline(pts, { opacity: 0, weight: 16 }).addTo(this.track).on('click', e => {
@@ -48,8 +114,10 @@ export class MapView {
       if (i == null) continue;
       L.circleMarker([s.lat[i], s.lon[i]], { radius: 6, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 }).bindTooltip(`${name} of the flight log, ${fmt.time(s.utc[i], 0)}`).addTo(this.track);
     }
-    this.m.fitBounds(line.getBounds().pad(0.15), { maxZoom: 19 });
+    this.bounds = line.getBounds(); this.survey();
   }
+  /** Zoom to the whole flight. */
+  survey() { if (this.bounds?.isValid()) this.m.fitBounds(this.bounds.pad(0.15), { maxZoom: 19 }); }
   /** A ruler: click points on the map for distances and bearings; double-click, Esc or the button again to finish. */
   ruler() {
     const self = this, layer = L.layerGroup().addTo(this.m);
@@ -60,6 +128,13 @@ export class MapView {
       self.rulerBtn = b; return b;
     } });
     new Ctl().addTo(this.m);
+    const Fit = L.Control.extend({ options: { position: 'topleft' }, onAdd() {
+      const b = L.DomUtil.create('button', 'map-ruler');
+      b.type = 'button'; b.textContent = 'Survey'; b.title = 'Zoom to the whole flight';
+      L.DomEvent.disableClickPropagation(b); L.DomEvent.on(b, 'click', () => self.survey());
+      return b;
+    } });
+    new Fit().addTo(this.m);
     const pts = [];
     const bearingOf = (a, b) => { const r = Math.PI / 180, y = Math.sin((b.lng - a.lng) * r) * Math.cos(b.lat * r), x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos((b.lng - a.lng) * r); return (Math.atan2(y, x) / r + 360) % 360; };
     const draw = (hover) => {
@@ -71,7 +146,7 @@ export class MapView {
         if (i) total += this.m.distance(all[i - 1], p);
         L.circleMarker(p, { radius: 3.5, color: '#17202a', weight: 1.5, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(layer);
         if (i && (i === all.length - 1 || all.length <= 6)) L.marker(p, { interactive: false, icon: L.divIcon({ className: 'map-label', iconSize: null, iconAnchor: [-8, 22],
-          html: `${fmt.dist(total)}${i === all.length - 1 ? ` · ${num(bearingOf(all[i - 1], p), 0)}°` : ''}` }) }).addTo(layer);
+          html: `${fmt.far(total)}${i === all.length - 1 ? ` · ${num(bearingOf(all[i - 1], p), 0)}°` : ''}` }) }).addTo(layer);
       });
     };
     const click = e => { pts.push(e.latlng); draw(); };
@@ -127,7 +202,6 @@ export class MapView {
     this.heads.clearLayers();
     for (const a of list) {
       L.marker([a.lat, a.lon], { icon: icon(svgGlyph('arrow', 13, a.color, { angle: a.bearing, ring: true }), 48), interactive: false, zIndexOffset: 500 }).addTo(this.heads);
-      L.marker([a.lat, a.lon], { icon: L.divIcon({ html: `<b>${a.animal}</b> ${a.bearing.toFixed(0)}°`, className: 'map-label', iconSize: null, iconAnchor: [-14, 28] }), interactive: false }).addTo(this.heads);
     }
   }
   /** pos: {lat, lon, heading, footprint?} or null. With `follow` on, the map keeps the drone in the middle. */
@@ -142,6 +216,14 @@ export class MapView {
     icon.innerHTML = '<svg viewBox="0 0 26 26" width="26" height="26"><path d="M13 2 L21 23 L13 18 L5 23 Z" fill="#b03a2e" stroke="#fff" stroke-width="1.5"/></svg>';
     L.marker([pos.lat, pos.lon], { icon: L.divIcon({ html: icon, className: '', iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false }).addTo(this.live);
     if (this.mark) this.cursor(this.mark);
+  }
+  /** The vessel at UTC u (its boat icon, turned to its course over ground), or none. */
+  vesselAt(u) {
+    this.last.vessel = u; this.d3?.vesselAt(u);
+    this.boat.clearLayers();
+    const p = vesselAt(this.s?.vessel?.track, u); if (!p) return;
+    L.marker([p.lat, p.lon], { icon: L.divIcon({ html: boatSvg(p.course), className: 'map-glyph', iconSize: [26, 26], iconAnchor: [13, 13] }), zIndexOffset: 400 })
+      .bindTooltip(`Survey vessel${p.course != null ? `, course ${num(p.course, 0)}°` : ''}`).addTo(this.boat);
   }
   /** Put the drone in the middle; `close` also zooms in to see what the camera sees. */
   recenter(close = false) {

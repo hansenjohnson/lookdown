@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import geo, importers, timesync
+from . import geo, importers, timesync, vessel
 from .importers import dji_srt
 
 PLATFORMS = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted((Path(__file__).parent / "platforms").glob("*.json"))}
@@ -68,6 +68,8 @@ class Flight:
         self.profile = PLATFORMS.get(rec["platform"], next(iter(PLATFORMS.values())))
         self.log = self._load("log")
         self.lidar = self._load("lidar")
+        got = self._load("vessel")
+        self.vessel = vessel.Track(got, self.rec.get("vessel_offset_s") or 0.0) if got else None     # the survey vessel's track, on UTC
         self.srt = {}
         for c in rec["clips"]:
             if c.get("srt"):
@@ -223,8 +225,21 @@ class Flight:
     def clip(self, cid: str) -> dict:
         return next(c for c in self.rec["clips"] if c["id"] == cid)
 
+    def lens(self, clip: dict) -> dict:
+        """The lens and sensor for a clip: the platform's, with what was changed for this flight. Where the platform's
+        camera reads less of its sensor in some video modes (the X5S above 30 fps), the share of width used is chosen by
+        the clip's frame rate, unless it was set for the flight."""
+        own = self.rec.get("camera") or {}
+        p = {**self.profile["camera"], **own}
+        by = self.profile["camera"].get("used_width_by_fps")
+        if by and "used_width" not in own:
+            fps = clip["media"]["fps"][0] / clip["media"]["fps"][1]
+            p["used_width"] = next((w for top, w in by if fps < top), by[-1][1])
+        p.pop("used_width_by_fps", None)
+        return p
+
     def camera(self, clip: dict) -> geo.Camera:
-        p = {**self.profile["camera"], **(self.rec.get("camera") or {})}
+        p = self.lens(clip)
         return geo.Camera.from_lens(clip["media"]["width"], clip["media"]["height"], p["focal_mm"], p["sensor_width_mm"],
                                     p["used_width"], p.get("dist", ()))
 
@@ -281,9 +296,36 @@ class Flight:
                "problems": list(dict.fromkeys(self.problems))}
         if self.laser:
             out["height"].update({k: self.laser[k] for k in ("median", "sd", "used", "readings", "rejected")})
+        if self.vessel:
+            out["vessel"] = self.vessel_summary()
         if self.log:
             out["log"] = {**self.log["meta"], "start": self.log["t"][0] + self.log_offset, "end": self.log["t"][-1] + self.log_offset,
                           "max_height": float(self.log["height"].max())}
+        return out
+
+    def span(self) -> tuple[float, float] | None:
+        """The flight's time in UTC: its log, or else its clips."""
+        if self.log:
+            return float(self.log["t"][0] + self.log_offset), float(self.log["t"][-1] + self.log_offset)
+        u = [(v["utc0"], v["utc0"] + c["media"]["duration"]) for c in self.rec["clips"] if (v := self.sync["clips"].get(c["id"])) and v.get("utc0") is not None]
+        return (min(a for a, _ in u), max(b for _, b in u)) if u else None
+
+    def vessel_summary(self) -> dict:
+        """The vessel's track as used: the file, its clock, how often it has a fix, whether it covers the flight, and the
+        launch and landing check."""
+        V, sp = self.vessel, self.span()
+        m = V.meta
+        out = {"format": m.get("format"), "zone_h": m.get("zone_h"), "zone_source": m.get("zone_source"), "time_column": m.get("time_column"),
+               "notes": m.get("notes") or [], "step_s": round(V.step, 1), "offset_s": self.rec.get("vessel_offset_s") or 0.0,
+               "start": float(V.t[0]), "end": float(V.t[-1]), "covers": bool(sp and V.covers(*sp))}
+        if sp:
+            k = (V.t >= sp[0]) & (V.t <= sp[1])
+            out["fixes_in_flight"] = int(k.sum())
+            gaps = np.diff(V.t[(V.t >= sp[0] - V.gap) & (V.t <= sp[1] + V.gap)])
+            out["gap_in_flight"] = bool(len(gaps) and gaps.max() > V.gap)
+        if not hasattr(self, "_launch"):
+            self._launch = vessel.launch_check(V, self.log, self.log_offset) if self.log else None
+        out["launch"] = self._launch
         return out
 
     def series(self, hz: float = 5.0) -> dict | None:
@@ -303,4 +345,8 @@ class Flight:
         if self.laser:
             out["lidar"] = {"utc": r(self.laser["t"] + self.log_offset, 2),
                             "height": r(np.interp(self.laser["t"], L["t"], L["height"]) + self.laser["diff"], 2)}
+        if self.vessel:
+            a, b = out["utc"][0], out["utc"][-1]
+            out["vessel"] = {"track": self.vessel.crop(a, b), **vessel.series(self.vessel, out["utc"], out["lat"], out["lon"]),
+                             "measures": [{k: m[k] for k in ("id", "name", "unit")} for m in vessel.DRONE_MEASURES]}
         return out

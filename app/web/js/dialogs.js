@@ -11,7 +11,18 @@ export function modal(build, cls = '') {
   });
 }
 
-export function pickFolder(title, start, wantProject = false) {
+/** A folder, chosen in the computer's own folder dialog (opened by the program, as Spyhop does), or in the page's own picker
+ *  where that can't be shown. Null if cancelled. */
+export async function pickFolder(title, start, wantProject = false) {
+  try {
+    const r = await api('pick/folder', { start: start || null, prompt: title });
+    if (!r.unavailable) return r.path || null;
+  } catch { /* the page's own picker below */ }
+  return pageFolder(title, start, wantProject);
+}
+
+/** The page's own folder picker: the folders the program lists, a path box, and New folder. */
+export function pageFolder(title, start, wantProject = false) {
   return modal(close => {
     const at = h('input', { type: 'text', 'aria-label': 'Folder path', style: 'width:100%' }), list = h('ul', { class: 'dirs' }), places = h('div', { class: 'row' });
     const ok = h('button', { class: 'primary', onclick: () => close(at.value) }, wantProject ? 'Open this project' : 'Use this folder');
@@ -25,6 +36,11 @@ export function pickFolder(title, start, wantProject = false) {
     });
     at.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(at.value); } });
     go(start);
-    return [h('h2', {}, title), places, h('div', { style: 'margin-top:8px' }, at), list, h('div', { class: 'foot' }, h('button', { onclick: () => close(null) }, 'Cancel'), ok)];
+    const mk = h('button', { title: 'Make a new folder in this one', onclick: e => busy(e.target, async () => {
+      const name = prompt('Name of the new folder'); if (!name) return;
+      go((await api('fs/folder', { parent: at.value, name })).path);
+    }) }, 'New folder…');
+    return [h('h2', {}, title), places, h('div', { style: 'margin-top:8px' }, at), list,
+      h('div', { class: 'foot' }, wantProject ? null : mk, h('span', { class: 'grow' }), h('button', { onclick: () => close(null) }, 'Cancel'), ok)];
   });
 }

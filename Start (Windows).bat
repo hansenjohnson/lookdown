@@ -27,9 +27,12 @@ if errorlevel 1 (
   exit /b 1
 )
 :packages
-fc /b requirements.txt ".venv\requirements.installed" >nul 2>&1
+".venv\Scripts\python.exe" -c "%PY_OK%" >nul 2>&1 || echo Warning: this was set up with a Python it isn't tested with. If it misbehaves, delete the .venv folder here and open this file again.
+rem the exact, tested package versions (requirements.lock): installed the first time, and again when a new version needs others
+fc /b requirements.lock ".venv\requirements.installed" >nul 2>&1
 if not errorlevel 1 goto run
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt
+echo Installing the Python packages this version needs...
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.lock
 if errorlevel 1 (
   echo Couldn't install the Python packages. Check the internet connection and open this file again.
   if not exist ".venv\requirements.installed" (
@@ -37,7 +40,7 @@ if errorlevel 1 (
     exit /b 1
   )
 ) else (
-  copy /y requirements.txt ".venv\requirements.installed" >nul
+  copy /y requirements.lock ".venv\requirements.installed" >nul
 )
 :run
 ".venv\Scripts\python.exe" -m app %*

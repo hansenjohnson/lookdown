@@ -10,6 +10,7 @@ import logging
 import math
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,12 +18,11 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from . import __version__, annotations, assist, branding, config, measure, media, metrics, motion, timesync
+from . import __version__, annotations, assist, branding, clips, config, diag, measure, media, metrics, motion, native, timesync, vessel
 from .annotations import AnnotationError
-from .config import recent
 from .flight import PLATFORMS
 from .importers import ImportProblem
-from .project import Project, ProjectError, list_folder, list_projects
+from .project import Project, ProjectError, list_folder, list_projects, make_folder
 
 log = logging.getLogger("app.server")
 WEB = Path(__file__).parent / "web"
@@ -52,13 +52,23 @@ async def guard(req, handler):
     if req.method not in ("GET", "HEAD") and req.headers.get("X-App") != "1":
         raise web.HTTPForbidden(text="Missing header.")
     WANT.set(req.headers.get("X-Flight") or None)
+    t0 = time.monotonic()
     try:
         r = await handler(req)
     except (ProjectError, AnnotationError, media.MediaProblem, ImportProblem, OSError) as e:
+        log.info("%s %s: refused: %s", req.method, req.path, e)
         return reply({"error": str(e)}, 400)
     except (ValueError, KeyError, TypeError) as e:
         log.exception("%s %s", req.method, req.path)
         return reply({"error": f"Something in that request wasn't right: {e}"}, 400)
+    except web.HTTPException:
+        raise
+    except Exception:
+        log.exception("%s %s failed", req.method, req.path)
+        raise
+    # what was done (not every frame and look-up): enough to follow the steps that led to a problem
+    if req.method not in ("GET", "HEAD") and req.path.startswith("/api") and req.path != "/api/log":
+        log.info("%s %s %s (%.0f ms)", req.method, req.path, r.status, 1000 * (time.monotonic() - t0))
     if req.path.startswith("/api") or req.path.startswith("/static/js") or req.path == "/":
         r.headers.setdefault("Cache-Control", "no-store")
     return r
@@ -77,6 +87,26 @@ def open_folder(path: str) -> None:
         subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def save_file(path, suffix: str) -> Path:
+    """A file chosen in a Save dialog: its folder must be there and writable; it gets `suffix` if it has none."""
+    p = Path(str(path)).expanduser()
+    save_folder(p.parent)
+    return p if p.suffix else p.with_suffix(suffix)
+
+
+def save_folder(path) -> Path:
+    """A folder chosen to save into: it must be there and writable."""
+    import os
+    p = Path(str(path or "")).expanduser()
+    if not str(path or "").strip() or not p.is_absolute():
+        raise ProjectError("Choose a folder to save into.")
+    if not p.is_dir():
+        raise ProjectError(f"{p} isn't a folder that's there.")
+    if not os.access(p, os.W_OK):
+        raise ProjectError(f"{p} can't be written to.")
+    return p
+
+
 class App:
     def __init__(self):
         self.project: Project | None = None
@@ -84,6 +114,7 @@ class App:
         self.work = ThreadPoolExecutor(4)
         self.encoder = ThreadPoolExecutor(1)
         self.analysis = ThreadPoolExecutor(1)
+        self.exporter = ThreadPoolExecutor(1)          # clips, one at a time
         self.jobs: dict[str, dict] = {}
         self.stop = threading.Event()
 
@@ -99,11 +130,15 @@ class App:
     def state(self, want: str | None = None) -> dict:
         """Everything the page shows. Flights are worked out in full only when wanted (the one open) or already worked out."""
         out = {"app": {"name": branding.NAME, "slug": branding.SLUG, "tagline": branding.TAGLINE, "version": __version__}, "project": None,
+               "notices": list(config.NOTICES),
                "platforms": {k: {x: v[x] for x in ("name", "camera", "camera_note", "heading_ref", "heading_note")} for k, v in PLATFORMS.items()},
                "default_template": annotations.DEFAULT_TEMPLATE,
                "kinds": {"parts": annotations.PARTS, "landmarks": annotations.LANDMARKS, "grades": annotations.GRADES,
                          "animal_measures": annotations.ANIMAL_MEASURES, "orientations": annotations.ORIENTATIONS,
-                         "grade_groups": annotations.GRADE_GROUPS},
+                         "grade_groups": annotations.GRADE_GROUPS, "midline_through": annotations.MIDLINE_THROUGH,
+                         "midline_default": annotations.MIDLINE_DEFAULT,
+                         "vessel_measures": {k: [{x: m[x] for x in ("id", "name", "unit")} for m in L]
+                                             for k, L in (("drone", vessel.DRONE_MEASURES), ("whale", vessel.WHALE_MEASURES))}},
                "settings": config.settings(), "projects": list_projects(), "projects_dir": str(config.projects_dir())}
         p = self.project
         if p:
@@ -145,6 +180,10 @@ class App:
     # ------------------------------------------------------------ projects
     async def fs(self, req):
         return reply(await self.run(list_folder, req.query.get("path")))
+
+    async def mkdir(self, req):
+        b = await req.json()
+        return reply({"path": await self.run(make_folder, b.get("parent"), b.get("name"))})
 
     def _open(self, p: Project):
         self.stop.set()
@@ -197,6 +236,18 @@ class App:
 
     async def scan_progress(self, req):
         return reply(self.jobs.get("scan") or {"done": None, "total": None})
+
+    async def remove_clip(self, req):
+        await self.run(self.need().remove_clip, req.match_info["id"], req.match_info["cid"])
+        return await self.changed()
+
+    async def reload_flight(self, req):
+        got = await self.run(self.need().reload_flight, req.match_info["id"])
+        st = json.loads((await self.changed()).text)
+        return reply({**st, "reloaded": got})
+
+    async def rematch(self, req):
+        return reply(await self.run(self.need().rematch, req.match_info["id"]))
 
     async def files(self, req):
         return reply(await self.run(self.need().files_for, req.match_info["id"]))
@@ -258,7 +309,42 @@ class App:
             return f.rec["name"], out.getvalue()
         name, text = await self.run(make)
         fn = re.sub(r"[^\w.-]+", "_", f"{branding.SLUG}_{name}_frames") + ".csv"
-        return web.Response(text=text, content_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+        return await self._csv(req, fn, text)
+
+    async def pick_folder(self, req):
+        """The computer's own folder dialog: {path} (null if cancelled), or {unavailable} if it can't be shown here."""
+        b = await req.json()
+        try:
+            return reply({"path": await self.run(native.choose_folder, b.get("start"), b.get("prompt") or "Choose a folder")})
+        except native.Unavailable:
+            return reply({"path": None, "unavailable": True})
+
+    async def _ask_save(self, b: dict, name: str, prompt: str, suffix: str):
+        """Where to save one file: {ask, start} opens the computer's own Save dialog suggesting `name`; else {folder} (the page's
+        own picker), where it gets a name of its own that replaces nothing. A Path, or a reply when cancelled or unavailable."""
+        if b.get("ask"):
+            try:
+                got = await self.run(native.choose_save, b.get("start"), name, prompt)
+            except native.Unavailable:
+                return reply({"unavailable": True})
+            return save_file(got, suffix) if got else reply({"cancelled": True})
+        dest = save_folder(b.get("folder"))
+        path, n = dest / name, 2
+        while path.exists():
+            path, n = dest / f"{Path(name).stem}_{n}{Path(name).suffix}", n + 1
+        return path
+
+    async def _csv(self, req, fn: str, text: str):
+        """A table: downloaded (GET), or saved (POST: in a Save dialog, or into a chosen folder)."""
+        if req.method == "GET":
+            return web.Response(text=text, content_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+        path = await self._ask_save(await req.json(), fn, "Save the table as", ".csv")
+        if not isinstance(path, Path):
+            return path
+        dest = path.parent
+        await self.run(config.write_text, path, text)
+        self.last_export = str(dest)
+        return reply({"path": str(path)})
 
     # ------------------------------------------------------------ clips
     def _clip(self, req):
@@ -276,16 +362,17 @@ class App:
         return reply(await self.run(look))
 
     async def frame(self, req):
-        """The original's frame on screen at media time `t`."""
+        """The original's frame on screen at media time `t`: frame.jpg, or frame.png losslessly (for measuring)."""
         p, f, c = self._clip(req)
         t, w = float(req.query["t"]), int(req.query.get("w", 0)) or None
+        fmt = "png" if req.path.endswith(".png") else "jpeg"
 
         def get():
             s = self.frames.get(p.path(c["path"]))
             n = s.frame_at(t)
-            return n, s.time_of(n), s.jpeg(n, w)
-        n, exact, jpg = await self.run(get)
-        return web.Response(body=jpg, content_type="image/jpeg", headers={"X-Frame": str(n), "X-Media-Time": f"{exact:.6f}"})
+            return n, s.time_of(n), s.image(n, w, fmt)
+        n, exact, img = await self.run(get)
+        return web.Response(body=img, content_type="image/" + fmt, headers={"X-Frame": str(n), "X-Media-Time": f"{exact:.6f}"})
 
     async def step(self, req):
         """Media time of the frame `by` frames away."""
@@ -425,7 +512,7 @@ class App:
         await self.run(p.save)
         return await self.changed()
 
-    # ------------------------------------------------------------ annotations: animals, follows, steps, behaviours, measurements
+    # ------------------------------------------------------------ annotations: animals, follows, steps, behaviors, measurements
     def _flight(self, req):
         p = self.need()
         fid = req.match_info["id"]
@@ -453,28 +540,35 @@ class App:
         p, f, s = self._flight(req)
 
         def go():
-            work(p, f, s)
-            return self._all(p, f, s)
+            with s.lock:                 # one edit at a time
+                work(p, f, s)
+                snap = s.frozen()
+            return self._all(p, f, snap)
         return reply(await self.run(go))
+
+    @staticmethod
+    def _locked(s, fn, *a):
+        with s.lock:
+            return fn(*a)
 
     async def ann_list(self, req):
         p, f, s = self._flight(req)
-        return reply(await self.run(self._all, p, f, s))
+        return reply(await self.run(self._all, p, f, s.frozen()))
 
     async def animal_add(self, req):
         p, f, s = self._flight(req)
         b = await req.json()
-        await self.run(s.add_animal, b.get("label", ""), b.get("catalog", ""))
+        await self.run(self._locked, s, s.add_animal, b.get("label", ""), b.get("catalog", ""))
         return reply({"animals": s.data["animals"]})
 
     async def animal_patch(self, req):
         p, f, s = self._flight(req)
-        await self.run(s.update_animal, req.match_info["aid"], await req.json())
+        await self.run(self._locked, s, s.update_animal, req.match_info["aid"], await req.json())
         return reply({"animals": s.data["animals"]})
 
     async def animal_delete(self, req):
         p, f, s = self._flight(req)
-        await self.run(s.remove_animal, req.match_info["aid"])
+        await self.run(self._locked, s, s.remove_animal, req.match_info["aid"])
         return reply({"animals": s.data["animals"]})
 
     async def follow_add(self, req):
@@ -556,20 +650,48 @@ class App:
         except Exception:
             pass
         return {"python": sys.version.split()[0], "os": f"{platform.system()} {platform.release()} ({platform.machine()})", "packages": pkgs,
-                "settings_dir": str(config.settings_dir()), "cache_dir": str(play), "cache_files": len(files),
+                "settings_dir": str(config.settings_dir()), "log_file": str(config.log_dir() / config.LOG_NAME), "cache_dir": str(play), "cache_files": len(files),
                 "cache_bytes": sum(f.stat().st_size for f in files),
                 "project_dir": str(self.project.folder) if self.project else None,
                 "data_dir": str(self.project.root) if self.project else None}
 
+    async def page_log(self, req):
+        """An error in the page, for the log file. At most 200 a session, so a loop can't fill it."""
+        self.page_errors = getattr(self, "page_errors", 0) + 1
+        if self.page_errors <= 200:
+            b = await req.json()
+            logging.getLogger("app.page").error("%s%s", str(b.get("message", ""))[:2000], ("\n" + str(b["stack"])[:4000]) if b.get("stack") else "")
+        return reply({"ok": True})
+
+    async def doc(self, req):
+        """The user guide or the changelog, as Markdown, from the program's own files."""
+        name = {"guide": "docs/USER_GUIDE.md", "changelog": "CHANGELOG.md"}[req.match_info["which"]]
+        path = Path(__file__).resolve().parent.parent / name
+        if not path.is_file():
+            raise web.HTTPNotFound(text=f"{name} isn't with this copy of the program.")
+        return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/markdown", headers={"Cache-Control": "no-cache"})
+
     async def about(self, req):
         return reply(await self.run(self.about_info))
+
+    async def diagnostics(self, req):
+        """Save diagnostics: the zip for a bug report (diag.make_bundle), saved where the person chooses."""
+        name = f"{branding.SLUG}-diagnostics-{datetime.now().strftime('%Y%m%d-%H%M')}.zip"
+        path = await self._ask_save(await req.json(), name, "Save the diagnostics as", ".zip")
+        if not isinstance(path, Path):
+            return path
+        state = {"open_flight": WANT.get(), "notices": list(config.NOTICES),
+                 "jobs": sorted(k for k in self.jobs)}
+        await self.run(diag.make_bundle, path, self.project, state)
+        self.last_export = str(path.parent)
+        return reply({"path": str(path)})
 
     async def reveal(self, req):
         """Open one of the program's own folders in Finder, Explorer or the file manager. Only those folders."""
         which = (await req.json()).get("which")
         info = self.about_info()
         path = {"project": info["project_dir"], "data": info["data_dir"], "settings": info["settings_dir"], "cache": info["cache_dir"],
-                "export": getattr(self, "last_export", None), "projects": str(config.projects_dir())}.get(which)
+                "export": getattr(self, "last_export", None), "projects": str(config.projects_dir()), "logs": str(config.log_dir())}.get(which)
         if not path:
             raise ProjectError("That folder isn't known.")
         if which == "cache":
@@ -595,6 +717,7 @@ class App:
     async def propose(self, req):
         """Suggestions for one step of a follow, from whatever proposers are installed (none yet)."""
         p, f, s = self._flight(req)
+        s = s.frozen()
         wid, k = req.match_info["wid"], int(req.query["k"])
 
         def go():
@@ -628,6 +751,7 @@ class App:
 
     async def metrics(self, req):
         p, f, s = self._flight(req)
+        s = s.frozen()
 
         def go():
             animals, rows, behs, meas = self._worked(p, f, s)
@@ -637,8 +761,9 @@ class App:
         return reply(await self.run(go))
 
     async def table_csv(self, req):
-        """steps, follows, behaviors, surfacings, measurements, widths or all: in UTC and SI units."""
+        """steps, follows, behaviors, surfacings, measurements, widths, vessel or all: in UTC and SI units."""
         p, f, s = self._flight(req)
+        s = s.frozen()                   # what it is now, while editing goes on
         which = req.path.rsplit("/", 1)[-1][:-4]
 
         def make():
@@ -663,27 +788,133 @@ class App:
                 catalog = {a["id"]: a.get("catalog", "") for a in s.data["animals"]}
                 w.writerow(ex.MEASURE_COLUMNS + [f"width_{q:g}pct_m" for q in pcts])
                 w.writerows(ex.measure_row(f, m, t, animals, catalog, "", "", worst, pcts) for m in meas)
+            elif which == "vessel":
+                w.writerow(vessel.CSV_COLUMNS)
+                w.writerows(vessel.csv_rows(f))
             elif which == "widths":
                 w.writerow(ex.WIDTH_COLUMNS)
-                w.writerows([m["id"], animals.get(m.get("animal"), ""), metrics.when(m["utc"]), x["pct"], x["width_m"], x["left_m"], x["right_m"],
-                             x["pct_of_length"], x["width_px"], x["left_px"], x["right_px"], x["skipped"], x["auto"]]
-                            for m in meas for x in m.get("widths_m") or [])
+                w.writerows(ex.width_row(m, x, animals) for m in meas for x in m.get("widths_m") or [])
             else:
                 w.writerow(metrics.LOG_COLUMNS)
                 w.writerows(metrics.log_rows(f, rows, behs, meas, animals, t))
             return out.getvalue()
         text = await self.run(make)
         fn = re.sub(r"[^\w.-]+", "_", f"{branding.SLUG}_{f.rec['name']}_{which}") + ".csv"
-        return web.Response(text=text, content_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+        return await self._csv(req, fn, text)
 
-    async def export(self, req):
-        """Everything about a flight, in a new folder in the project's exports folder, which is then opened."""
-        from . import export as ex
-        p, f, s = self._flight(req)
-        b = await req.json() if req.can_read_body else {}
+    # ------------------------------------------------------------ frames and clips, as shown
+    async def still(self, req):
+        """Save the frame at media time t as shown: the picture adjustments in `picture`, and the page's drawing (the body,
+        a transparent PNG the size of the frame, or empty for none). Into the chosen `folder`."""
+        p, f, c = self._clip(req)
+        t, picture = float(req.query["t"]), json.loads(req.query.get("picture") or "{}")
+        dest = save_folder(req.query.get("folder"))
+        body = await req.read()
 
         def go():
-            out = ex.export(p, f, s, ex.frames_of(p, self.frames))
+            src = self.frames.get(p.path(c["path"]))
+            return clips.save_frame(f, c, src, t, dest, picture, body or None)
+        path = await self.run(go)
+        self.last_export = str(path.parent)
+        return reply({"path": str(path), "folder": str(path.parent)})
+
+    async def clip_start(self, req):
+        """A clip from `segments` ([{clip, a, b}] in media seconds, in order): every frame of it, so the page can draw
+        each one's annotations (when `overlay`) before `go`."""
+        p, F, _ = self._flight(req)
+        b = await req.json()
+        if not b.get("ask"):
+            save_folder(b.get("folder"))
+
+        def go():
+            return clips.plan(F, lambda c: self.frames.get(p.path(c["path"])), b["segments"])
+        frames = await self.run(go)
+        dest = await self._ask_save(b, self._clip_name(F, frames), "Save the clip as", ".mp4")
+        if not isinstance(dest, Path):
+            return dest
+        jid = "clip:" + format(int(time.time() * 1000), "x")
+        for k in [k for k, j in self.jobs.items() if k.startswith("clip:") and (j.get("done") or j.get("error"))]:
+            self.jobs.pop(k)            # finished ones are forgotten when another starts
+        self.jobs[jid] = {"fid": F.rec["id"], "frames": frames, "dest": dest, "overlays": {}, "size": b.get("size", "full"), "srt": bool(b.get("srt", True)),
+                          "picture": b.get("picture") or {}, "stage": "drawing", "progress": 0.0, "stop": threading.Event()}
+        return reply({"job": jid, "frames": frames if b.get("overlay") else None, "count": len(frames), "path": str(dest)})
+
+    def _job(self, req) -> dict:
+        j = self.jobs.get(req.match_info["job"])
+        if not j or "frames" not in j:
+            raise ProjectError("That clip isn't being made any more.")
+        return j
+
+    async def clip_overlay(self, req):
+        """One frame's drawing (a transparent PNG), or `same` as an earlier frame's."""
+        j, i = self._job(req), int(req.query["i"])
+        if not 0 <= i < len(j["frames"]):
+            raise ValueError("No such frame in this clip.")
+        if "same" in req.query:
+            j["overlays"][i] = int(req.query["same"])
+        else:
+            body = await req.read()
+            if body:
+                j["overlays"][i] = body
+        return reply({"ok": True})
+
+    async def clip_go(self, req):
+        """Make the clip, in the background: GET job/{job} says how far it has got."""
+        j = self._job(req)
+        p = self.need()
+        F = p.flight(j["fid"])
+        dest = j["dest"]
+        if j["stage"] != "drawing":
+            raise ProjectError("That clip is already being made.")
+        j["stage"] = "encoding"
+
+        def work():
+            try:
+                got = clips.encode(F, lambda c: p.path(c["path"]), j["frames"], dest, j["size"], j["picture"], j["overlays"], j["srt"],
+                                   lambda x: j.update(progress=x), j["stop"])
+                j.update(done=True, result=got, stage="done")
+                self.last_export = str(dest.parent)
+            except InterruptedError:
+                j.update(error="Stopped.", stage="stopped")
+            except Exception as e:
+                log.exception("clip %s", dest)
+                j.update(error=str(e) or type(e).__name__, stage="failed")
+            finally:
+                j["overlays"] = {}
+        self.exporter.submit(work)
+        return reply({"job": req.match_info["job"], "path": str(dest)})
+
+    @staticmethod
+    def _clip_name(F, frames: list) -> str:
+        """A clip's file name: the flight, when it starts (UTC) and how long it is."""
+        first = frames[0]
+        c0 = F.clip(first["clip"])
+        u0 = F.sync["clips"][c0["id"]]["utc0"]
+        when = (datetime.fromtimestamp(u0 + first["media_s"], tz=timezone.utc).strftime("%Y%m%dT%H%M%S") if u0 is not None else Path(c0["name"]).stem)
+        secs = len(frames) * c0["media"]["fps"][1] / c0["media"]["fps"][0]
+        return f"{re.sub(r'[^0-9A-Za-z_.-]+', '_', F.rec['name'])}_{when}_{secs:.0f}s.mp4"
+
+    async def clip_status(self, req):
+        j = self._job(req)
+        return reply({k: j.get(k) for k in ("stage", "progress", "done", "error", "result")})
+
+    async def clip_stop(self, req):
+        j = self._job(req)
+        j["stop"].set()
+        if j["stage"] == "drawing":
+            j.update(stage="stopped", error="Stopped.", overlays={})
+        return reply({"ok": True})
+
+    async def export(self, req):
+        """Everything about a flight, in a new folder in the chosen `folder`, which is then opened."""
+        from . import export as ex
+        p, f, s = self._flight(req)
+        s = s.frozen()                   # what it is now, while editing goes on
+        b = await req.json() if req.can_read_body else {}
+        dest = save_folder(b.get("folder"))
+
+        def go():
+            out = ex.export(p, f, s, ex.frames_of(p, self.frames), parent=dest)
             self.last_export = str(out)
             return {"folder": str(out), "measurements": len(s.measurements), "follows": len(s.follows)}
         got = await self.run(go)
@@ -695,7 +926,7 @@ class App:
         return reply(got)
 
     def build(self) -> web.Application:
-        a = web.Application(middlewares=[guard], client_max_size=4 << 20)
+        a = web.Application(middlewares=[guard], client_max_size=64 << 20)      # a frame's drawing can be a few MB
         r = a.router
 
         async def home(req):
@@ -705,14 +936,16 @@ class App:
             return reply({"slug": branding.SLUG, "version": __version__})
         r.add_get("/", home)
         r.add_static("/static", WEB)
-        for m, path, h in (("GET", "alive", alive), ("GET", "state", self.get_state), ("GET", "fs", self.fs), ("POST", "project/new", self.new),
-                           ("POST", "project/open", self.open), ("POST", "project/close", self.close), ("PATCH", "project", self.rename), ("POST", "project/relocate", self.relocate),
+        for m, path, h in (("GET", "alive", alive), ("GET", "{which:guide|changelog}", self.doc), ("GET", "state", self.get_state), ("GET", "fs", self.fs), ("POST", "fs/folder", self.mkdir), ("POST", "pick/folder", self.pick_folder), ("POST", "diagnostics", self.diagnostics), ("POST", "project/new", self.new),
+                           ("POST", "project/open", self.open), ("POST", "project/close", self.close), ("PATCH", "project", self.rename), ("POST", "log", self.page_log), ("POST", "project/relocate", self.relocate),
                            ("POST", "scan", self.scan), ("GET", "scan", self.scan_progress), ("GET", "flight/{id}/files", self.files),
+                           ("DELETE", "flight/{id}/clips/{cid}", self.remove_clip), ("POST", "flight/{id}/reload", self.reload_flight),
+                           ("GET", "flight/{id}/rematch", self.rematch),
                            ("PUT", "project/ignored", self.ignored), ("POST", "flights", self.add), ("PATCH", "flight/{id}", self.patch),
                            ("DELETE", "flight/{id}", self.remove), ("GET", "flight/{id}/series", self.series),
-                           ("GET", "flight/{id}/frames.csv", self.table),
+                           ("GET", "flight/{id}/frames.csv", self.table), ("POST", "flight/{id}/frames.csv", self.table),
                            ("POST", "flight/{id}/motion", self.motion), ("DELETE", "flight/{id}/motion", self.unmotion), ("GET", "clip/{id}/index", self.index),
-                           ("GET", "clip/{id}/frame.jpg", self.frame), ("GET", "clip/{id}/step", self.step), ("GET", "clip/{id}/video", self.video),
+                           ("GET", "clip/{id}/frame.jpg", self.frame), ("GET", "clip/{id}/frame.png", self.frame), ("GET", "clip/{id}/step", self.step), ("GET", "clip/{id}/video", self.video),
                            ("POST", "clip/{id}/proxy", self.proxy), ("GET", "clip/{id}/pose", self.pose), ("POST", "clip/{id}/locate", self.locate),
                            ("POST", "clip/{id}/anchor", self.anchor), ("DELETE", "clip/{id}/anchor", self.unanchor),
                            ("GET", "flight/{id}/annotations", self.ann_list), ("POST", "flight/{id}/animals", self.animal_add),
@@ -727,7 +960,11 @@ class App:
                            ("POST", "flight/{id}/measurements", self.measurement_add), ("PATCH", "flight/{id}/measurements/{mid}", self.measurement_patch),
                            ("DELETE", "flight/{id}/measurements/{mid}", self.measurement_delete),
                            ("GET", "flight/{id}/metrics", self.metrics), ("POST", "flight/{id}/export", self.export),
-                           *[("GET", f"flight/{{id}}/{t}.csv", self.table_csv) for t in ("steps", "follows", "behaviors", "surfacings", "measurements", "widths", "all")],
+                           ("POST", "clip/{id}/still", self.still), ("POST", "flight/{id}/clip", self.clip_start),
+                           ("POST", "job/{job}/overlay", self.clip_overlay), ("POST", "job/{job}/go", self.clip_go),
+                           ("GET", "job/{job}", self.clip_status), ("DELETE", "job/{job}", self.clip_stop),
+                           *[(m, f"flight/{{id}}/{t}.csv", self.table_csv) for t in ("steps", "follows", "behaviors", "surfacings", "measurements", "widths", "vessel", "all")
+                             for m in ("GET", "POST")],
                            ("PUT", "project/template", self.template), ("PUT", "settings", self.set_settings),
                            ("GET", "about", self.about), ("POST", "reveal", self.reveal), ("POST", "cache/clear", self.clear_cache)):
             r.add_route(m, "/api/" + path, h)
@@ -738,5 +975,9 @@ class App:
             self.work.shutdown(wait=False, cancel_futures=True)
             self.encoder.shutdown(wait=False, cancel_futures=True)
             self.analysis.shutdown(wait=False, cancel_futures=True)
+            self.exporter.shutdown(wait=False, cancel_futures=True)
+            for j in self.jobs.values():
+                if isinstance(j.get("stop"), threading.Event):
+                    j["stop"].set()
         a.on_cleanup.append(bye)
         return a

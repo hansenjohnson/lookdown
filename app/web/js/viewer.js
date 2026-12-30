@@ -19,6 +19,13 @@ export class Viewer {
     this.video.addEventListener('error', () => { if (this.video.src && this.clip) this.say('The playback copy couldn’t be played. Stepping still works.'); });
   }
   get playing() { return this.clip && !this.video.paused; }
+  /** Paused frames as lossless PNG (while measuring) rather than JPEG (quicker to step through). Changing it shows the frame again. */
+  get lossless() { return !!this._lossless; }
+  set lossless(on) {
+    if (!!on === this.lossless) return;
+    this._lossless = !!on;
+    if (this.clip && !this.playing && this.bitmap) this.seek(this.t, true);
+  }
   get size() { return this.clip ? [this.clip.media.width, this.clip.media.height] : [16, 9]; }
   say(...x) { this.note.replaceChildren(...x); }
 
@@ -45,7 +52,7 @@ export class Viewer {
     if (this.waiting) return;
     this.waiting = true;
     try {
-      const r = await fetch(`/api/clip/${clip.id}/frame.jpg?t=${this.t}`);
+      const r = await fetch(`/api/clip/${clip.id}/frame.${this.lossless ? 'png' : 'jpg'}?t=${this.t}`);
       if (!r.ok) throw new Error((await r.json()).error);
       const exact = +r.headers.get('X-Media-Time'), n = +r.headers.get('X-Frame');
       const [bmp, pose] = await Promise.all([r.blob().then(createImageBitmap), api(`clip/${clip.id}/pose?t=${exact}`)]);
@@ -99,7 +106,8 @@ export class Viewer {
   set rate(r) { this.video.defaultPlaybackRate = this.video.playbackRate = r; }
 
   // ---------------------------------------------------------------- picture adjustments (on screen only)
-  /** p: {brightness, contrast, saturate (%), hue (°), gamma, sharpen, invert}. Gamma and sharpening go through an SVG filter. */
+  /** p: {brightness, contrast, saturate (%), hue (°), gamma, sharpen, invert}. Gamma and sharpening go through an SVG filter,
+   *  used only on paused frames. */
   setPicture(p = {}) {
     const n = (k, d) => p[k] ?? d, gamma = n('gamma', 1), sharp = n('sharpen', 0);
     let svg = document.getElementById('picture-svg');
@@ -114,7 +122,10 @@ export class Viewer {
     const css = [n('brightness', 100) !== 100 && `brightness(${n('brightness', 100)}%)`, n('contrast', 100) !== 100 && `contrast(${n('contrast', 100)}%)`,
       n('saturate', 100) !== 100 && `saturate(${n('saturate', 100)}%)`, n('hue', 0) && `hue-rotate(${n('hue', 0)}deg)`, p.invert && 'invert(1)',
       (gamma !== 1 || sharp > 0) && 'url(#picture-fx)'].filter(Boolean);
-    this.filterCss = css.join(' ') || null; this.adjusted = !!this.filterCss; this.draw();
+    this.filterCss = css.join(' ') || null; this.adjusted = !!this.filterCss;
+    // gamma and sharpening are slow to draw (tens of ms a frame), so playback leaves them out and keeps the rest
+    this.filterPlay = css.filter(x => !x.startsWith('url(')).join(' ') || null;
+    this.draw();
   }
 
   // ---------------------------------------------------------------- zoom and pan
@@ -183,7 +194,7 @@ export class Viewer {
     if (!this.clip) return;
     const v = this.now(), [iw, ih] = this.size, src = this.bitmap || (this.video.readyState >= 2 ? this.video : null);
     g.imageSmoothingEnabled = v.s * iw / (src?.width || src?.videoWidth || iw) < 3;
-    if (src) { g.filter = this.filterCss || 'none'; g.drawImage(src, v.x, v.y, iw * v.s, ih * v.s); g.filter = 'none'; }
+    if (src) { g.filter = (this.playing ? this.filterPlay : this.filterCss) || 'none'; g.drawImage(src, v.x, v.y, iw * v.s, ih * v.s); g.filter = 'none'; }
     if (this.guides && this.pose?.position && this.bitmap) this.drawGuides(g, v);
     if (src && this.overlay) { g.save(); this.overlay(g, v); g.restore(); }       // annotations show while playing too
   }

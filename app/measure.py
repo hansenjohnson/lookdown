@@ -3,14 +3,14 @@
 Nothing here is stored; everything comes from the pixels marked and the flight as it stands.
 
 Body condition follows CollatriX (Bierlich et al. 2021, github.com/MMI-CODEX/CollatriX):
-  body volume, circular   the body as a stack of circular frustums between neighbouring widths:
+  body volume, circular   the body as a stack of circular frustums between neighboring widths:
                           each pi * h / 3 * (r1^2 + r1 r2 + r2^2), h the width spacing along the length, r half the width
   body volume, elliptical the same with elliptical cross sections, height = width x a height:width ratio at that point
                           (Christiansen et al. 2019); the ratios are entered in Settings
   surface area (SA)       the body's outline seen from above, between two percents of its length: a parabola fitted to the
-                          widths and integrated (parabola), or the sum of trapezoids between neighbouring widths (trapezoid)
+                          widths and integrated (parabola), or the sum of trapezoids between neighboring widths (trapezoid)
   body area index (BAI)   SA / (the length of that stretch)^2 x 100 (Burnett et al. 2019)
-A width that was skipped is filled in from its neighbours for volume and trapezoids (and said so); the parabola fits only
+A width that was skipped is filled in from its neighbors for volume and trapezoids (and said so); the parabola fits only
 the widths that were measured. Both ends of the body (0 and 100%) count as zero width when a range reaches them.
 """
 from __future__ import annotations
@@ -19,27 +19,42 @@ import math
 
 import numpy as np
 
-from .annotations import GRADES, LANDMARKS, calibration_def, stations
+from .annotations import FULL_LENGTH, GRADES, LANDMARKS, calibration_def, midline_for, view_of
 
 CURVE_SAMPLES = 120
 
 
 # ---------------------------------------------------------------- the midline, in pixels
-def bezier(pts: list, n: int = CURVE_SAMPLES) -> list:
-    """A Bezier curve with the clicked points as its control points: through the first and last, smoothly between."""
-    P = np.array(pts, float)
+def spline(pts: list, per: int = 0) -> list:
+    """A smooth curve through every point (centripetal Catmull-Rom, which doesn't loop or overshoot), as a dense polyline.
+    The same as util.spline in the page. `per`: points between each pair; by default about CURVE_SAMPLES in all."""
+    P = [np.array(p, float) for p in pts]
     if len(P) < 3:
         return [list(map(float, p)) for p in P]
-    t = np.linspace(0, 1, n)[:, None]
-    k = len(P) - 1
-    coef = np.array([math.comb(k, i) for i in range(k + 1)], float)
-    B = coef * t ** np.arange(k + 1) * (1 - t) ** (k - np.arange(k + 1))
-    return (B @ P).round(3).tolist()
+    per = per or max(4, CURVE_SAMPLES // (len(P) - 1))
+    ext = [2 * P[0] - P[1], *P, 2 * P[-1] - P[-2]]
+    out = []
+    for i in range(1, len(ext) - 2):
+        p0, p1, p2, p3 = ext[i - 1], ext[i], ext[i + 1], ext[i + 2]
+        t0 = 0.0
+        t1 = t0 + max(np.linalg.norm(p1 - p0), 1e-9) ** 0.5
+        t2 = t1 + max(np.linalg.norm(p2 - p1), 1e-9) ** 0.5
+        t3 = t2 + max(np.linalg.norm(p3 - p2), 1e-9) ** 0.5
+        for j in range(per):
+            t = t1 + (t2 - t1) * j / per
+            a1 = (t1 - t) / (t1 - t0) * p0 + (t - t0) / (t1 - t0) * p1
+            a2 = (t2 - t) / (t2 - t1) * p1 + (t - t1) / (t2 - t1) * p2
+            a3 = (t3 - t) / (t3 - t2) * p2 + (t - t2) / (t3 - t2) * p3
+            b1 = (t2 - t) / (t2 - t0) * a1 + (t - t0) / (t2 - t0) * a2
+            b2 = (t3 - t) / (t3 - t1) * a2 + (t - t1) / (t3 - t1) * a3
+            out.append(((t2 - t) / (t2 - t1) * b1 + (t - t1) / (t2 - t1) * b2).round(3).tolist())
+    out.append(P[-1].round(3).tolist())
+    return out
 
 
 def midline(m: dict) -> list:
-    """The midline as a polyline of pixels: the points as clicked, or the curve through them."""
-    return bezier(m["pts"]) if m.get("curve") and len(m["pts"]) >= 3 else [list(map(float, p)) for p in m["pts"]]
+    """The midline as a polyline of pixels: a body condition measurement's smooth curve through its points, or the points."""
+    return spline(m["pts"]) if m["type"] == "body_condition" and len(m["pts"]) >= 3 else [list(map(float, p)) for p in m["pts"]]
 
 
 def along(pts: list, f: float):
@@ -70,7 +85,7 @@ def project(pts: list, p) -> float:
 
 
 def width_ends(line: list, st: dict):
-    """A width's centre on the midline, and its left and right edge points (None where not placed)."""
+    """A width's center on the midline, and its left and right edge points (None where not placed)."""
     c, n = along(line, st["f"])
     L = None if st.get("l") is None else (c[0] + n[0] * st["l"], c[1] + n[1] * st["l"])
     R = None if st.get("r") is None else (c[0] - n[0] * st["r"], c[1] - n[1] * st["r"])
@@ -101,7 +116,7 @@ def compute(F, m: dict, template: dict, poses: dict) -> dict:
     out = {**m, "utc": p["utc"], "utc_sigma": sync["sigma_s"], "has_position": p["position"], "camera": camera_info(F, clip, p),
            "length_m": None, "points": []}
     line = midline(m) if m["type"] == "body_condition" else [list(map(float, q)) for q in m["pts"]]
-    out["line_px"] = line if m.get("curve") else None
+    out["line_px"] = line if m["type"] == "body_condition" else None
     # every pixel to put on the water, each with its role
     want = [("pt", i, q) for i, q in enumerate(m["pts"])]
     if out["line_px"]:
@@ -109,10 +124,11 @@ def compute(F, m: dict, template: dict, poses: dict) -> dict:
     for lm in LANDMARKS:
         if (m.get("landmarks") or {}).get(lm["id"]):
             want.append(("landmark", lm["id"], m["landmarks"][lm["id"]]))
-    W = (m.get("widths") or {}).get("stations") or []
+    want += [("background", i, q) for i, q in enumerate(m.get("background") or [])]
+    W = (m.get("widths") or {}).get("stations") or [] if len(line) >= 2 else []      # no widths until there is a midline
     for k, st in enumerate(W):
         c, L, R = width_ends(line, st)
-        want.append(("w_centre", k, c))
+        want.append(("w_center", k, c))
         if L and not st["skipped"]:
             want.append(("w_left", k, L))
         if R and not st["skipped"]:
@@ -127,7 +143,7 @@ def compute(F, m: dict, template: dict, poses: dict) -> dict:
     if path and all(path):
         out["length_m"] = round(sum(_d(a, b) for a, b in zip(path, path[1:])), 3)
         out["straight_m"] = round(_d(path[0], path[-1]), 3)
-        if m["kind"] == "animal" and m["type"] in ("body_condition", "head_length"):
+        if m["type"] == "body_condition":
             out["bearing"] = round(_bearing(path[1] if len(path) > 1 else path[-1], path[0]), 2)     # toward the rostrum, the first point
     if m["kind"] == "calibration":
         d = calibration_def(template, m["type"]) or {}
@@ -140,34 +156,47 @@ def compute(F, m: dict, template: dict, poses: dict) -> dict:
     return out
 
 
+def span(m: dict):
+    """The landmarks a body condition measurement's length runs between: the first and last of those its midline runs through
+    that are placed (None, None without two)."""
+    got = [i for i in midline_for(m) if (m.get("landmarks") or {}).get(i)]
+    return (got[0], got[-1]) if len(got) >= 2 and len(m.get("pts") or []) >= 2 else (None, None)
+
+
 def _body(out, m, template, line, at, W):
     L = out["length_m"]
+    # what was measured: from above, widths along body length; from the side, heights; and between which landmarks
+    out["view"] = view_of(m.get("orientation"))
+    out["cross"] = "width" if out["view"] == "top" else "height"
+    out["midline_through"] = midline_for(m)
+    out["length_from"], out["length_to"] = span(m)
+    out["full_length"] = (out["length_from"], out["length_to"]) == FULL_LENGTH
     widths = []
     for k, st in enumerate(W):
-        c, lo, ro = at.get(("w_centre", k)), at.get(("w_left", k)), at.get(("w_right", k))
+        c, lo, ro = at.get(("w_center", k)), at.get(("w_left", k)), at.get(("w_right", k))
         w = None if st["skipped"] else _d(lo, ro)
         left, right = (None, None) if st["skipped"] else (_d(c, lo), _d(c, ro))
         px = None if st["skipped"] or st["l"] is None or st["r"] is None else st["l"] + st["r"]
         widths.append({"f": st["f"], "pct": round(st["f"] * 100, 3), "width_m": _r(w), "left_m": _r(left), "right_m": _r(right),
-                       "width_px": _r(px, 2), "left_px": st["l"], "right_px": st["r"], "skipped": st["skipped"], "auto": st["auto"],
+                       "width_px": _r(px, 2), "left_px": st["l"], "right_px": st["r"], "skipped": st["skipped"], "mirrored": st.get("mirrored"),
                        "pct_of_length": None if w is None or not L else round(100 * w / L, 3)})
     out["widths_m"] = widths
     # landmarks: where each is, and what follows from them
     lm = {k: at.get(("landmark", k)) for k in (m.get("landmarks") or {})}
     lm_px = m.get("landmarks") or {}
-    rost = at.get(("pt", 0))
+    rost = lm.get("rostrum") or at.get(("pt", 0))
     eyes = None
     if lm.get("eye_l") and lm.get("eye_r"):
         eyes = {"east": (lm["eye_l"]["east"] + lm["eye_r"]["east"]) / 2, "north": (lm["eye_l"]["north"] + lm["eye_r"]["north"]) / 2}
     derived = {"rostrum_to_blowholes_m": _r(_d(rost, lm.get("blowholes"))), "eye_width_m": _r(_d(lm.get("eye_l"), lm.get("eye_r"))),
                "rostrum_to_eyes_m": _r(_d(rost, eyes)), "fluke_span_m": _r(_d(lm.get("fluke_l"), lm.get("fluke_r"))),
-               "peduncle_pct": None, "peduncle_m": None, "blowholes_pct": None}
-    for k, name in (("peduncle", "peduncle"), ("blowholes", "blowholes")):
-        if lm_px.get(k):
+               "insertion_pct": None, "insertion_m": None, "blowholes_pct": None}
+    for k in ("insertion", "blowholes"):          # as a share of the midline's own length (see length_from, length_to)
+        if lm_px.get(k) and len(line) >= 2:
             f = project(line, lm_px[k])
-            derived[f"{name}_pct"] = round(100 * f, 2)
-            if name == "peduncle" and L:
-                derived["peduncle_m"] = round(f * L, 3)
+            derived[f"{k}_pct"] = round(100 * f, 2)
+            if k == "insertion" and L:
+                derived["insertion_m"] = round(f * L, 3)
     out["landmarks_m"] = derived
     # grades
     g = m.get("grades") or {}
@@ -175,7 +204,12 @@ def _body(out, m, template, line, at, W):
     out["graded"] = len([d for d in GRADES if d["id"] in g])
     out["grades_complete"] = out["graded"] == len(GRADES)
     out["grade_for"] = grade_for(m, template)
-    out["condition"] = condition(L, widths, template["measure"]) if L else None
+    # volume, surface area and BAI need widths along body length: a view from above, rostrum tip to fluke notch
+    out["body_condition"] = out["view"] == "top" and out["full_length"]
+    out["condition"] = condition(L, widths, template["measure"]) if L and out["body_condition"] else None
+    # complete: a midline with a length, and every quality grade given. Only complete ones count in the averages (Metrics), and only
+    # those from above from rostrum tip to fluke notch in body length and body condition; others are averaged on their own.
+    out["complete"] = bool(L) and out["grades_complete"]
 
 
 def grade_for(m: dict, template: dict) -> dict:
@@ -219,7 +253,7 @@ def condition(L: float, widths: list, S: dict) -> dict:
 
 
 def _filled(pct, val, lo, hi):
-    """The widths from lo to hi percent (ends of the body count as zero), skipped ones filled in from their neighbours.
+    """The widths from lo to hi percent (ends of the body count as zero), skipped ones filled in from their neighbors.
     Returns (pcts, widths, how many filled) or a reason they can't be had."""
     p, v = list(pct), list(val)
     if lo <= 0:
@@ -260,7 +294,7 @@ def _volume(L, pct, val, rng, ratios):
         w0, w1, h0, h1 = Wd[i], Wd[i + 1], H[i], H[i + 1]
         # the area of an ellipse with linearly changing axes, integrated (exact); for a circle this is the frustum
         v += math.pi / 4 * h * (w0 * h0 + (w0 * (h1 - h0) + h0 * (w1 - w0)) / 2 + (w1 - w0) * (h1 - h0) / 3)
-    return round(v, 4), (f"{n} skipped width{'s' if n > 1 else ''} filled in from neighbours" if n else "")
+    return round(v, 4), (f"{n} skipped width{'s' if n > 1 else ''} filled in from neighbors" if n else "")
 
 
 def _bai_trapezoid(L, pct, val, rng):
@@ -270,7 +304,7 @@ def _bai_trapezoid(L, pct, val, rng):
     P, Wd, n = got
     sa = float(sum((Wd[i] + Wd[i + 1]) / 2 * L * (P[i + 1] - P[i]) / 100 for i in range(len(P) - 1)))
     return (round(sa, 4), round(100 * sa / (L * (rng[1] - rng[0]) / 100) ** 2, 3)), \
-        (f"{n} skipped width{'s' if n > 1 else ''} filled in from neighbours" if n else "")
+        (f"{n} skipped width{'s' if n > 1 else ''} filled in from neighbors" if n else "")
 
 
 def _bai_parabola(L, pct, val, rng):
@@ -290,7 +324,7 @@ def _bai_parabola(L, pct, val, rng):
 def camera_info(F, clip, p) -> dict:
     """What another program needs to measure the same frame: the camera's height, lens and pointing."""
     cam = F.camera(clip)
-    prof = {**F.profile["camera"], **(F.rec.get("camera") or {})}
+    prof = F.lens(clip)
     sensor_w = prof["sensor_width_mm"] * prof.get("used_width", 1.0)
     out = {"platform": F.profile.get("name", F.rec.get("platform")), "image_width_px": cam.width, "image_height_px": cam.height,
            "focal_length_mm": prof["focal_mm"], "sensor_width_mm": round(sensor_w, 4), "pixel_size_mm": round(sensor_w / cam.width, 7),
@@ -328,18 +362,27 @@ def summary(items: list, template: dict, animals: dict) -> dict:
     for x in items:
         if x["kind"] == "calibration":
             cal.setdefault(x["type"], []).append(x)
+        elif x["type"] == "body_condition":       # kept apart by view and by what the length runs between
+            groups.setdefault((x.get("animal"), x["type"], x.get("name") or "", x.get("view") or "top", x.get("length_from") or "",
+                               x.get("length_to") or ""), []).append(x)
         else:
-            groups.setdefault((x.get("animal"), x["type"], x.get("name") or ""), []).append(x)
+            groups.setdefault((x.get("animal"), x["type"], x.get("name") or "", "", "", ""), []).append(x)
     out = {"animals": [], "calibration": [], "exclude_grade": worst}
-    for (aid, typ, name), xs in sorted(groups.items(), key=lambda kv: (animals.get(kv[0][0], ""), kv[0][1], kv[0][2])):
-        used = [x for x in xs if usable(x, "length", worst)]
-        body = [x for x in xs if usable(x, "body", worst)]
-        marks = [x for x in xs if usable(x, "landmarks", worst)]
+    for (aid, typ, name, view, frm, to), xs in sorted(groups.items(), key=lambda kv: (animals.get(kv[0][0], ""), kv[0][1], kv[0][2],
+                                                                                      kv[0][3] != "top", (kv[0][4], kv[0][5]) != FULL_LENGTH, kv[0][4:])):
+        done = [x for x in xs if typ != "body_condition" or x.get("complete")]      # body condition: only once complete
+        used = [x for x in done if usable(x, "length", worst)]
+        body = [x for x in done if usable(x, "body", worst)]
+        marks = [x for x in done if usable(x, "landmarks", worst)]
         g = {"animal": animals.get(aid, "?"), "animal_id": aid, "type": typ, "name": name, "n": len(xs), "n_used": len(used),
              "n_used_body": len(body), "n_used_landmarks": len(marks),
              "ungraded": sum(1 for x in xs if typ == "body_condition" and not x.get("grades_complete")),
+             "incomplete": len(xs) - len(done),
              "length_m": st([x["length_m"] for x in used])}
         if typ == "body_condition":
+            bc = view == "top" and (frm, to) == FULL_LENGTH
+            g.update({"view": view, "cross": "width" if view == "top" else "height", "length_from": frm or None, "length_to": to or None,
+                      "body_condition": bc})
             by = {}
             for x in body:
                 for w in x.get("widths_m") or []:
@@ -347,8 +390,8 @@ def summary(items: list, template: dict, animals: dict) -> dict:
             g["widths"] = [{"pct": k, "width_m": st([w["width_m"] for w in by[k]]), "pct_of_length": st([w["pct_of_length"] for w in by[k]])}
                            for k in sorted(by)]
             for k in ("volume_m3", "sa_m2", "bai"):
-                g[k] = st([(x.get("condition") or {}).get(k) for x in body])
-            for k in ("rostrum_to_blowholes_m", "eye_width_m", "rostrum_to_eyes_m", "fluke_span_m", "peduncle_pct"):
+                g[k] = st([(x.get("condition") or {}).get(k) for x in body] if bc else [])
+            for k in ("rostrum_to_blowholes_m", "eye_width_m", "rostrum_to_eyes_m", "fluke_span_m", "insertion_pct"):
                 g[k] = st([(x.get("landmarks_m") or {}).get(k) for x in marks])
         out["animals"].append(g)
     for cid, xs in cal.items():
@@ -356,7 +399,3 @@ def summary(items: list, template: dict, animals: dict) -> dict:
         out["calibration"].append({"type": cid, "name": d["name"], "known_m": d["known_m"], "length_m": st([x["length_m"] for x in xs]),
                                    "error_pct": st([x.get("error_pct") for x in xs])})
     return out
-
-
-def width_stations(template: dict) -> list:
-    return stations(template["measure"]["width_step_pct"])

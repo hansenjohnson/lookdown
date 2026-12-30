@@ -91,3 +91,18 @@ def write_lidar(path, start=T0, late=0.0, launch=2.0, seconds=200):
         rows.append(f"{datetime.fromtimestamp(start + s, timezone.utc):%Y/%m/%d\t%H:%M:%S}\t{lo:.6f}\t{la:.6f}\t{rng:.0f}\t0.0")
     path.write_text("\n".join(rows) + "\n")
     return path
+
+
+# The server refuses changes without the X-App header (the program's pages send it), so test clients send it by
+# default, as the pages do. A test of the refusal passes headers={}.
+from aiohttp import test_utils as _tu  # noqa: E402
+
+_client_init = _tu.TestClient.__init__
+
+
+def _with_header(self, *a, **kw):
+    kw.setdefault("headers", {"X-App": "1"})
+    _client_init(self, *a, **kw)
+
+
+_tu.TestClient.__init__ = _with_header

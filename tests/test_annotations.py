@@ -1,9 +1,10 @@
-"""Annotations: storing and checking follows, steps, behaviours and measurements; measurements worked out; the export."""
+"""Annotations: storing and checking follows, steps, behaviors and measurements; measurements worked out; the export."""
 import asyncio
 import csv
 import io
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -44,21 +45,24 @@ def test_store_round_trip(tmp_path):
     s.update_behavior(x["id"], {"clip": "c", "frame": 45, "media_s": 1.5}, T, CLIPS)
     m = s.add_measurement({"kind": "animal", "type": "body_condition", "animal": a["id"], "clip": "c", "frame": 50, "media_s": 1.66,
                            "pts": [[100, 100], [200, 110], [300, 100]], "grades": {"focus": 2}}, T, CLIPS, "HJ")
-    assert m["curve"] is False and m["landmarks"] == {} and m["widths"] is None and m["grades"] == {"focus": 2}
-    s.update_measurement(m["id"], {"landmarks": {"eye_l": [120, 90]}, "grades": {"focus": 1, "roll": 3}, "curve": True, "orientation": "left"}, T, CLIPS)
+    assert m["landmarks"] == {} and m["widths"] is None and m["grades"] == {"focus": 2}
+    lm = s.add_measurement({"kind": "animal", "type": "body_condition", "animal": a["id"], "clip": "c", "frame": 50, "media_s": 1.66,
+                            "landmarks": {"rostrum": [10, 10], "fluke_notch": [90, 12]}}, T, CLIPS, "HJ")
+    assert lm["pts"] == [] and lm["landmarks"]["rostrum"] == [10, 10]           # landmarks first, the midline after
+    s.update_measurement(m["id"], {"landmarks": {"eye_l": [120, 90]}, "grades": {"focus": 1, "roll": 3}, "orientation": "left"}, T, CLIPS)
     got = Store(tmp_path, "f").measurement(m["id"])
     assert got["orientation"] == "left" and m["orientation"] == "left"
-    assert got["landmarks"] == {"eye_l": [120, 90]} and got["grades"] == {"focus": 1, "roll": 3} and got["curve"] and got["pts"][1] == [200, 110]
+    assert got["landmarks"] == {"eye_l": [120, 90]} and got["grades"] == {"focus": 1, "roll": 3} and got["pts"][1] == [200, 110]
     c = s.add_measurement({"kind": "calibration", "type": "rod", "clip": "c", "frame": 50, "media_s": 1.66, "pts": [[1, 1], [9, 9]]}, T, CLIPS, "HJ")
     assert c["animal"] is None
     with pytest.raises(AnnotationError, match="follow"):
         s.remove_animal(a["id"])
     with pytest.raises(AnnotationError, match="step can't change"):
         s.update_follow(b["id"], {"interval_s": 2}, CLIPS)
-    assert s.counts() == {"blow": 1, "other": 1, "body_condition": 1, "rod": 1}
+    assert s.counts() == {"blow": 1, "other": 1, "body_condition": 2, "rod": 1}
     s.remove_follow(b["id"])
     assert s.follows == [] and s.steps == [] and s.behaviors == []
-    s.remove_measurement(m["id"]), s.remove_measurement(c["id"])
+    s.remove_measurement(m["id"]), s.remove_measurement(c["id"]), s.remove_measurement(lm["id"])
     assert Store(tmp_path, "f").measurements == []
 
 
@@ -66,14 +70,14 @@ def test_store_round_trip(tmp_path):
     ({"kind": "point", "type": "rostrum"}, "animal or of a calibration"),
     ({"kind": "animal", "type": "tail"}, "kind of animal"),
     ({"kind": "calibration", "type": "nope"}, "calibration object"),
-    ({"kind": "animal", "type": "head_length", "pts": [[1, 1], [2, 2], [3, 3]]}, "number of points"),
+    ({"kind": "calibration", "type": "rod", "pts": [[1, 1], [2, 2], [3, 3]]}, "number of points"),
     ({"kind": "animal", "type": "body_condition", "pts": [[1, 1], [5000, 1]]}, "outside"),
     ({"kind": "animal", "type": "body_condition", "pts": [[1, 1], [2, 2]], "clip": "nope"}, "clip"),
     ({"kind": "animal", "type": "body_condition", "pts": [[1, 1], [2, 2]], "media_s": 500}, "time"),
     ({"kind": "animal", "type": "body_condition", "pts": [[1, 1], [2, 2]], "animal": "zzz"}, "animal"),
     ({"kind": "animal", "type": "body_condition", "pts": [[1, 1], [2, 2]], "grades": {"focus": 4}}, "1 .good"),
     ({"kind": "animal", "type": "body_condition", "pts": [[1, 1], [2, 2]], "landmarks": {"nose": [1, 1]}}, "can be marked"),
-    ({"kind": "animal", "type": "other", "pts": [[1, 1], [2, 2]]}, "name"),
+    ({"kind": "animal", "type": "no_such_kind", "pts": [[1, 1], [2, 2]]}, "kind of animal"),
 ])
 def test_store_refuses(tmp_path, raw, msg):
     s = Store(tmp_path, "f")
@@ -117,8 +121,7 @@ def test_template_checks():
         check_template({**T, "measure": {**T["measure"], "volume_method": "ellipse"}}, {})
     ok = check_template({**T, "measure": {**T["measure"], "volume_method": "ellipse", "hw_ratios": {"10": 0.7, "5": "0.6"}}}, {})
     assert list(ok["measure"]["hw_ratios"]) == ["5.0", "10.0"]
-    old = {"parts": [], "lines": [], "events": [], "follow": {"position_part": "blowholes"}}       # before 0.10
-    assert merged(old) == json.loads(json.dumps(DEFAULT_TEMPLATE))
+    assert merged({}) == json.loads(json.dumps(DEFAULT_TEMPLATE)) and merged(None) == merged({})
 
 
 def test_parts_come_from_the_program():
@@ -132,19 +135,12 @@ def test_parts_come_from_the_program():
     assert check_template(m, {})["follow"]["position_order"] == ["rostrum", "blowholes", "fluke_notch", "approximate"]
 
 
-def test_old_annotation_files_are_kept_aside(tmp_path):
-    (tmp_path / "annotations").mkdir()
-    (tmp_path / "annotations" / "f.json").write_text(json.dumps({"format": 1, "flight": "f", "animals": [], "items": []}))
-    s = Store(tmp_path, "f")
-    assert s.data["format"] == 2 and s.measurements == [] and (tmp_path / "annotations" / "f.before-0.10.json").exists()
-
-
 def test_geometry(tmp_path):
     """Looking straight down 75 s into the made-up flight: a body condition measurement of known size."""
     F = flight(tmp_path)
     t, h = 95.0, float(fly(75)[2]) + 1.5
     f = 12.01 / 17.3 * 3840
-    px = lambda m: m / h * f                       # meters to pixels at the centre, looking down
+    px = lambda m: m / h * f                       # meters to pixels at the center, looking down
     s = Store(tmp_path, "f")
     a = s.add_animal("")
     # 12 m long, pointing up the picture (the rostrum at the top): the animal faces the way the camera does
@@ -152,8 +148,8 @@ def test_geometry(tmp_path):
     pts = [[x0, top], [x0, top + px(6)], [x0, top + px(12)]]
     st = [{"f": k / 20, "l": px(1), "r": px(1.5), "skipped": k == 4} for k in range(1, 20)]
     m = s.add_measurement({"kind": "animal", "type": "body_condition", "animal": a["id"], "clip": "c", "frame": 2850, "media_s": t, "pts": pts,
-                           "landmarks": {"eye_l": [x0 - px(0.8), top + px(1.5)], "eye_r": [x0 + px(0.8), top + px(1.5)], "blowholes": [x0, top + px(1.2)],
-                                         "peduncle": [x0, top + px(10.2)], "fluke_l": [x0 - px(2), top + px(12)], "fluke_r": [x0 + px(2), top + px(12)]},
+                           "landmarks": {"rostrum": [x0, top], "fluke_notch": [x0, top + px(12)], "eye_l": [x0 - px(0.8), top + px(1.5)], "eye_r": [x0 + px(0.8), top + px(1.5)], "blowholes": [x0, top + px(1.2)],
+                                         "insertion": [x0, top + px(10.2)], "fluke_l": [x0 - px(2), top + px(12)], "fluke_r": [x0 + px(2), top + px(12)]},
                            "widths": {"step_pct": 5, "stations": st}, "grades": {g: 1 for g in ("focus", "straightness", "roll", "arch", "pitch", "length", "width")}},
                           T, CLIPS, "")
     got = measure.compute(F, m, T, {})
@@ -164,20 +160,17 @@ def test_geometry(tmp_path):
     assert got["widths_m"][3]["skipped"] and got["widths_m"][3]["width_m"] is None
     L = got["landmarks_m"]
     assert L["eye_width_m"] == pytest.approx(1.6, rel=0.02) and L["fluke_span_m"] == pytest.approx(4, rel=0.02)
-    assert L["rostrum_to_blowholes_m"] == pytest.approx(1.2, rel=0.02) and L["peduncle_pct"] == pytest.approx(85, abs=0.2)
+    assert L["rostrum_to_blowholes_m"] == pytest.approx(1.2, rel=0.02) and L["insertion_pct"] == pytest.approx(85, abs=0.2)
     assert got["grade"] == 1 and got["grades_complete"]
     c = got["condition"]           # a cylinder 2.5 m across from 5% to 95% (one width filled in): pi r^2 x 0.9 L
     assert c["volume_circle_m3"] == pytest.approx(math.pi * 1.25 ** 2 * 0.9 * 12, rel=0.02) and "filled in" in c["volume_note"]
     assert c["bai_parabola"] == pytest.approx(100 * 2.5 / 6, rel=0.02) and c["sa_parabola_m2"] == pytest.approx(2.5 * 6, rel=0.02)
-    assert len(got["points"]) == 3 + 6 + 19 * 3 - 2 and all(q["lat"] for q in got["points"])
+    assert len([q for q in got["points"] if q["role"] != "curve"]) == 3 + 8 + 19 * 3 - 2 and all(q["lat"] for q in got["points"])
     cal = s.add_measurement({"kind": "calibration", "type": "rod", "clip": "c", "frame": 2850, "media_s": t, "pts": [[1000, 1000], [1000 + px(1.24), 1000]]}, T, CLIPS, "")
     c2 = measure.compute(F, cal, T, {})
     assert c2["error_pct"] == pytest.approx(0, abs=1) and "bearing" not in c2 and c2["object"] == "Calibration rod"
-    hl = s.add_measurement({"kind": "animal", "type": "head_length", "animal": a["id"], "clip": "c", "frame": 2850, "media_s": t,
-                            "pts": [[x0, top], [x0, top + px(3)]]}, T, CLIPS, "")
-    assert measure.compute(F, hl, T, {})["length_m"] == pytest.approx(3, rel=0.01)
     S = measure.summary(measure.compute_all(F, s, T), T, {a["id"]: "A"})
-    assert S["calibration"][0]["error_pct"]["n"] == 1 and {g["type"] for g in S["animals"]} == {"body_condition", "head_length"}
+    assert S["calibration"][0]["error_pct"]["n"] == 1 and {g["type"] for g in S["animals"]} == {"body_condition"}
 
 
 def test_condition_formulas():
@@ -209,7 +202,8 @@ def test_volume_needs_enough_widths_and_grades_count_where_they_bear():
     assert measure.condition(10, w, {**S, "volume_min_widths": 2})["volume_m3"] is not None
     good = {g: 1 for g in ("focus", "straightness", "roll", "arch", "pitch", "length")}
     mk = lambda grades, L: {"type": "body_condition", "grades": grades, "grade_for": measure.grade_for({"grades": grades}, T), "length_m": L,
-                            "kind": "animal", "animal": "a", "name": "", "widths_m": [], "condition": {"bai": 20.0}, "landmarks_m": {"eye_width_m": 1.0}}
+                            "kind": "animal", "animal": "a", "name": "", "widths_m": [], "condition": {"bai": 20.0}, "landmarks_m": {"eye_width_m": 1.0}, "complete": True,
+                            "view": "top", "length_from": "rostrum", "length_to": "fluke_notch"}
     xs = [mk({**good, "width": 3}, 12.0), mk({**good, "width": 1}, 12.4), mk({**good, "width": 1, "roll": 3}, 12.2)]
     assert xs[0]["grade_for"] == {"length": 1, "body": 3, "landmarks": 1}
     S = measure.summary(xs, T, {"a": "A"})["animals"][0]
@@ -218,14 +212,15 @@ def test_volume_needs_enough_widths_and_grades_count_where_they_bear():
 
 
 def test_curve_and_along():
-    c = measure.bezier([[0, 0], [10, 10], [20, 0]])
-    assert c[0] == [0, 0] and c[-1] == [20, 0] and max(p[1] for p in c) == pytest.approx(5, abs=0.01)
+    c = measure.spline([[0, 0], [10, 10], [20, 0]])
+    assert c[0] == [0, 0] and c[-1] == [20, 0] and [10, 10] in c and max(p[1] for p in c) == pytest.approx(10, abs=0.01)   # through every point
+    assert measure.spline([[0, 0], [10, 0]]) == [[0, 0], [10, 0]]
     (x, y), (nx, ny) = measure.along([[0, 0], [10, 0], [10, 10]], 0.75)
     assert (x, y) == (10, 5) and (nx, ny) == (1, 0)
     assert measure.project([[0, 0], [10, 0]], (2.5, 3)) == pytest.approx(0.25)
 
 
-def test_server_and_export(tmp_path, make_video):
+def test_server_and_export(tmp_path, make_video, monkeypatch):
     from PIL import Image
     d = tmp_path / "data"
     make_video(d / "1B" / "DJI_1.MP4", n=300, fps=30, size=(640, 360), created="2026-08-14T20:42:20.000000Z")
@@ -248,7 +243,7 @@ def test_server_and_export(tmp_path, make_video):
             _, r = await call("POST", f"flight/{fid}/animals", {"label": ""})
             aid = r["animals"][0]["id"]
             body = {"kind": "animal", "type": "body_condition", "animal": aid, "clip": cid, "frame": 270, "media_s": 9.0,
-                    "pts": [[320, 250], [322, 300], [320, 350]], "landmarks": {"blowholes": [320, 258]},  # low in the frame: the camera looks ahead here
+                    "pts": [[320, 250], [322, 300], [320, 350]], "landmarks": {"rostrum": [320, 250], "blowholes": [320, 258], "fluke_notch": [320, 350]},  # low in the frame: the camera looks ahead here
                     "widths": {"step_pct": 5, "stations": [{"f": k / 20, "l": 6, "r": 7} for k in range(1, 20)]}, "grades": {"focus": 1, "roll": 2}}
             s, no = await call("POST", f"flight/{fid}/measurements", body)
             assert s == 400 and "annotator" in no["error"]
@@ -257,6 +252,10 @@ def test_server_and_export(tmp_path, make_video):
             m = r["measurements"][0]
             assert s == 200 and m["annotator"] == "Tester" and m["length_m"] and m["condition"]["bai"] and m["camera"]["altitude_m"]
             s, r = await call("POST", f"flight/{fid}/measurements", {"kind": "calibration", "type": "rod", "clip": cid, "frame": 270, "media_s": 9.0, "pts": [[10, 330], [60, 330]]})
+            # landmarks only, no midline yet: it's kept, and exported, but not counted
+            s, r = await call("POST", f"flight/{fid}/measurements", {"kind": "animal", "type": "body_condition", "animal": m["animal"], "clip": cid, "frame": 270, "media_s": 9.0,
+                                                                     "landmarks": {"rostrum": [100, 100], "blowholes": [130, 104]}})
+            assert s == 200 and any(x["pts"] == [] and x["length_m"] is None and not x["complete"] for x in r["measurements"])
             s, r = await call("PATCH", f"flight/{fid}/measurements/{m['id']}", {"grades": {"focus": 3}})
             assert next(x for x in r["measurements"] if x["id"] == m["id"])["grade"] == 3
             s, r = await call("POST", f"flight/{fid}/follows", {"animal": aid, "start": {"clip": cid, "frame": 150, "media_s": 5.0}})
@@ -283,9 +282,30 @@ def test_server_and_export(tmp_path, make_video):
             opened = []
             srv.open_folder = opened.append
             s, r = await call("POST", f"flight/{fid}/export", {"open": True})
-            assert s == 200 and opened == [r["folder"]]
+            assert s == 400 and "Choose a folder" in r["error"]            # it asks where
+            save = tmp_path / "saved here"; save.mkdir()
+            s, r = await call("POST", f"flight/{fid}/export", {"open": True, "folder": str(save)})
+            assert s == 200 and opened == [r["folder"]] and Path(r["folder"]).parent == save
+            s1, r1 = await call("POST", f"flight/{fid}/steps.csv", {"folder": str(save)})
+            s2, r2 = await call("POST", f"flight/{fid}/steps.csv", {"folder": str(save)})
+            assert s1 == s2 == 200 and Path(r1["path"]).read_text().startswith("follow_id") and r2["path"].endswith("_steps_2.csv")
+            from app import native
+            asked = []
+            monkeypatch.setattr(native, "choose_save", lambda start, name, prompt: asked.append((start, name)) or str(save / "mine"))
+            s3, r3 = await call("POST", f"flight/{fid}/follows.csv", {"ask": True, "start": str(save)})
+            assert s3 == 200 and r3["path"] == str(save / "mine.csv") and asked[0][1].endswith("_follows.csv")    # the computer's own Save dialog
+            monkeypatch.setattr(native, "choose_save", lambda *a: None)
+            assert (await call("POST", f"flight/{fid}/follows.csv", {"ask": True}))[1] == {"cancelled": True}
+
+            def none(*a):
+                raise native.Unavailable("no")
+            monkeypatch.setattr(native, "choose_save", none)
+            monkeypatch.setattr(native, "choose_folder", none)
+            assert (await call("POST", f"flight/{fid}/follows.csv", {"ask": True}))[1] == {"unavailable": True}
+            assert (await call("POST", "pick/folder", {"start": str(save)}))[1] == {"path": None, "unavailable": True}
+            monkeypatch.setattr(native, "choose_folder", lambda start, prompt: start)
+            assert (await call("POST", "pick/folder", {"start": str(save), "prompt": "x"}))[1] == {"path": str(save)}
             return r["folder"]
-    from pathlib import Path
     out = Path(asyncio.run(go()))
     for p in ("README.txt", "settings.json", "follows/steps.csv", "follows/behaviors.csv", "follows/state_runs.csv", "follows/step_points.csv",
               "measurements/measurements.csv", "measurements/points.csv", "measurements/widths.csv", "measurements/images.csv", "measurements/averages.csv"):
@@ -302,3 +322,82 @@ def test_server_and_export(tmp_path, make_video):
     assert np.asarray(Image.open(str(clean).replace(".jpg", "_annotated.jpg"))).std() > 0
     pts = list(csv.DictReader((out / "measurements" / "points.csv").open()))
     assert {"midline 1", "blowholes", "width 10 left"} <= {p["point"] for p in pts}
+
+
+def test_width_template_and_mirroring(tmp_path):
+    W = dict(T["measure"]["width_template"]["pct_bl"])
+    assert len(W) == 19 and W[35] == 22.4 and W[90] == W[85] == 3.9 and W[95] == W[70] == 13.6       # flukes past 85%
+    bad = json.loads(json.dumps(T))
+    bad["measure"]["width_template"]["pct_bl"] = [[5, 10]]
+    with pytest.raises(AnnotationError, match="width template"):
+        check_template(bad, {})
+    bad["measure"]["width_template"]["pct_bl"] = [[5, 10], [120, 3]]
+    with pytest.raises(AnnotationError):
+        check_template(bad, {})
+    s = Store(tmp_path, "f")
+    a = s.add_animal({"label": "A"})
+    m = s.add_measurement({"kind": "animal", "type": "body_condition", "animal": a["id"], "clip": "c", "frame": 50, "media_s": 1.66,
+                           "pts": [[100, 100], [200, 100], [300, 100]]}, T, CLIPS, "HJ")
+    s.update_measurement(m["id"], {"background": [[50, 300], [400, 20.5]]}, T, CLIPS)            # points on water, for training
+    assert Store(tmp_path, "f").measurement(m["id"])["background"] == [[50, 300], [400, 20.5]]
+    with pytest.raises(AnnotationError, match="number of points"):
+        s.update_measurement(m["id"], {"background": [[1, 1]] * 21}, T, CLIPS)
+    st = [{"f": k / 20, "l": 30, "r": 30, "mirrored": "r" if k == 3 else None} for k in range(1, 20)]
+    s.update_measurement(m["id"], {"widths": {"step_pct": 5, "stations": st}}, T, CLIPS)
+    got = Store(tmp_path, "f").measurement(m["id"])["widths"]["stations"]
+    assert got[2]["mirrored"] == "r" and got[0]["mirrored"] is None
+    with pytest.raises(AnnotationError, match="mirrored"):
+        s.update_measurement(m["id"], {"widths": {"stations": [{"f": 0.5, "l": 1, "r": 1, "mirrored": "x"}]}}, T, CLIPS)
+
+
+def test_the_log_file(tmp_path, monkeypatch):
+    import logging
+    from app import config
+    root = logging.getLogger()
+    keep = list(root.handlers)
+    try:
+        from app import diag
+        path = config.setup_logging()
+        diag.log_startup("/somewhere")
+        logging.getLogger("app.server").info("GET /api/x refused: something")
+        logging.getLogger("aiohttp.access").info("every request, not wanted")
+        for hd in root.handlers:
+            hd.flush()
+        text = path.read_text(encoding="utf-8")
+        assert path.parent == config.settings_dir() / "logs" and "starting: Python" in text and "packages aiohttp" in text and "refused: something" in text
+        assert "every request" not in text
+    finally:
+        import sys
+        sys.excepthook = sys.__excepthook__
+        for hd in root.handlers[:]:
+            if hd not in keep:
+                root.removeHandler(hd)
+                hd.close()
+
+
+def test_side_views_measure_heights_and_keep_their_span():
+    """From the side the midline ends at the insertion by default; its measures across are heights; it isn't body condition and is
+    averaged apart from views from above, with the landmarks its length runs between."""
+    from app import annotations
+    assert annotations.midline_for({"orientation": "left"}) == ["rostrum", "insertion"]
+    assert annotations.midline_for({"orientation": "dorsal"}) == ["rostrum", "blowholes", "insertion", "fluke_notch"]
+    assert annotations.midline_for({"orientation": "dorsal", "midline": ["rostrum", "insertion"]}) == ["rostrum", "insertion"]
+    s = annotations.Store.__new__(annotations.Store)
+    with pytest.raises(annotations.AnnotationError):
+        s._measure_fields({"type": "body_condition", "kind": "animal"}, {"midline": ["rostrum"]}, T, {}, partial=True)
+    x = {"type": "body_condition", "kind": "animal"}
+    s._measure_fields(x, {"midline": ["fluke_notch", "rostrum", "insertion"]}, T, {}, partial=True)
+    assert x["midline"] == ["rostrum", "insertion", "fluke_notch"]          # in body order
+    lm = {"rostrum": [0, 0], "insertion": [80, 0], "fluke_notch": [100, 0]}
+    assert measure.span({"orientation": "left", "landmarks": lm, "pts": [[0, 0], [80, 0]]}) == ("rostrum", "insertion")
+    assert measure.span({"orientation": "dorsal", "landmarks": lm, "pts": [[0, 0], [100, 0]]}) == ("rostrum", "fluke_notch")
+    assert measure.span({"orientation": "dorsal", "landmarks": {"rostrum": [0, 0]}, "pts": [[0, 0], [100, 0]]}) == (None, None)
+    good = {d["id"]: 1 for d in annotations.GRADES}
+    mk = lambda view, to, L: {"type": "body_condition", "grades": good, "grade_for": measure.grade_for({"grades": good}, T), "length_m": L,
+                              "kind": "animal", "animal": "a", "name": "", "widths_m": [{"pct": 50, "width_m": 2.0, "pct_of_length": 20}],
+                              "condition": {"bai": 20.0} if view == "top" and to == "fluke_notch" else None, "landmarks_m": {},
+                              "complete": True, "view": view, "length_from": "rostrum", "length_to": to}
+    S = measure.summary([mk("top", "fluke_notch", 12.0), mk("side", "insertion", 10.0), mk("side", "insertion", 10.2)], T, {"a": "A"})["animals"]
+    assert [(g["view"], g["cross"], g["length_to"], g["body_condition"], g["n"]) for g in S] == \
+        [("top", "width", "fluke_notch", True, 1), ("side", "height", "insertion", False, 2)]
+    assert S[0]["bai"]["n"] == 1 and S[1]["bai"]["n"] == 0 and S[1]["length_m"]["mean"] == pytest.approx(10.1)

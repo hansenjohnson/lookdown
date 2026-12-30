@@ -4,7 +4,7 @@ When the camera turns, the whole picture slides across the frame. The log says w
 turned. Sliding the log along the video until the two agree gives the log's clock against the
 video's, to about a tenth of a second, with no lidar, SRT or filmed clock needed for this step.
 
-measure() reads a video once (about 10 frames a second, small and grey) and keeps how far the
+measure() reads a video once (about 10 frames a second, small and gray) and keeps how far the
 picture moved between each pair; that is cached on this computer. match() compares those
 movements with the log's turns at every offset and keeps the best.
 """

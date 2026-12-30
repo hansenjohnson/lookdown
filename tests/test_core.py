@@ -1,4 +1,5 @@
 """Importers, clocks, heights and geometry, on made-up data whose right answers are known."""
+import json
 import math
 import re
 from pathlib import Path
@@ -209,3 +210,97 @@ def test_the_name_is_written_once():
     files += [root / "Start (Mac).command", root / "Start (Windows).bat", root / "pyproject.toml", root / "requirements.txt"]
     found = [p.name for p in files if p.name != "branding.py" and re.search(rf"\b({re.escape(NAME)}|{re.escape(SLUG)})\b", p.read_text(encoding="utf-8"))]
     assert not found
+
+
+def test_saved_files_survive_damage(tmp_path):
+    """A JSON file is written whole or not at all, keeps its last good version, and a damaged one is set aside (never
+    lost) while the good copy is used, with a notice."""
+    from app import config
+    f = tmp_path / "annotations" / "f1.json"
+    config.write_json(f, {"n": 1})
+    config.write_json(f, {"n": 2})
+    assert config.read_json(f) == {"n": 2} and json.loads((f.parent / ".f1.json.bak").read_text()) == {"n": 1}
+    assert not [p for p in f.parent.iterdir() if p.suffix == ".tmp"]
+    f.write_text('{"n": 3, "half wr')                                         # a power cut during a save
+    config.NOTICES.clear()
+    assert config.read_json(f, None, "The annotations") == {"n": 1}
+    aside = [p for p in f.parent.iterdir() if ".damaged-" in p.name]
+    assert len(aside) == 1 and aside[0].read_text().startswith('{"n": 3') and "copy from the save before" in config.NOTICES[0]
+    assert not f.exists() and config.read_json(f, "none") == {"n": 1}         # no file (set aside, or a save stopped): the copy
+    (f.parent / ".f1.json.bak").unlink()
+    assert config.read_json(f, "none") == "none"
+
+
+def test_a_locked_file_says_so(tmp_path, monkeypatch):
+    """On Windows a file open in Excel can't be replaced: a few tries, then a message that says what to do."""
+    from app import config
+    monkeypatch.setattr(config.time, "sleep", lambda s: None)
+
+    def locked(a, b):
+        raise PermissionError(13, "locked")
+    monkeypatch.setattr(config.os, "replace", locked)
+    with pytest.raises(config.WriteError, match="open in another program"):
+        config.write_text(tmp_path / "steps.csv", "a,b\n")
+    assert not list(tmp_path.iterdir())
+
+
+def test_python_versions_and_pinned_requirements_agree():
+    """The supported Python versions are written in several places, and the start files install the exact versions in
+    requirements.lock, which pins everything requirements.txt asks for."""
+    from app import PYTHON_TESTED, python_supported
+    root = Path(__file__).parents[1]
+    lo, hi = (".".join(map(str, v)) for v in PYTHON_TESTED)
+    pyproject = (root / "pyproject.toml").read_text()
+    assert f'requires-python = ">={lo},<3.{PYTHON_TESTED[1][1] + 1}"' in pyproject
+    for f in ("Start (Mac).command", "Start (Windows).bat"):
+        s = (root / f).read_text()
+        assert f"({lo.replace('.', ', ')}) <= v[:2] <= ({hi.replace('.', ', ')})" in s and f"Python {lo} to {hi}" in s, f
+        assert "-r requirements.lock" in s and "requirements.txt" not in s, f
+    assert f"Python {lo} to {hi}" in (root / "README.md").read_text()
+    lock = (root / "requirements.lock").read_text()
+    for line in (root / "requirements.txt").read_text().splitlines():
+        name = re.split(r"[<>=;\s#]", line.strip())[0].lower()
+        if name:
+            assert re.search(rf"^{re.escape(name)}==", lock, re.M), name
+    assert "--hash=sha256:" in lock
+    assert python_supported((3, 12, 1, "final", 0)) and not python_supported((3, 99, 0, "final", 0))
+
+
+def test_the_computers_dialogs_can_be_turned_off(monkeypatch):
+    from app import native
+    monkeypatch.setenv("APP_NATIVE_DIALOGS", "0")
+    for call in (lambda: native.choose_folder(None), lambda: native.choose_save(None, "a.csv")):
+        try:
+            call()
+            raise AssertionError("a dialog was opened")
+        except native.Unavailable:
+            pass
+
+
+def test_the_guide_and_changelog_are_served_and_their_links_go_somewhere():
+    """Settings › Guide and About's changelog read the program's own files; every link to a heading in the guide has one
+    (headings get ids as guide.js's slug makes them)."""
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.server import App
+    root = Path(__file__).parent.parent
+
+    async def go():
+        async with TestClient(TestServer(App().build())) as c:
+            g = await c.get("/api/guide")
+            assert g.status == 200 and g.content_type == "text/markdown"
+            assert (await g.text()) == (root / "docs" / "USER_GUIDE.md").read_text(encoding="utf-8")
+            assert (await (await c.get("/api/changelog")).text()).startswith("# Changelog")
+            assert (await c.get("/api/other")).status == 404
+    asyncio.run(go())
+
+    def slug(s):
+        s = re.sub(r"[*`]", "", s.lower())
+        return re.sub(r"\s+", "-", re.sub(r"[^\w\s-]", "", s).strip())
+    guide = (root / "docs" / "USER_GUIDE.md").read_text(encoding="utf-8")
+    heads = {slug(m) for m in re.findall(r"^#{1,4}\s+(.*)$", guide, re.M)}
+    links = re.findall(r"\]\(#([^)]+)\)", guide)
+    assert links and not [x for x in links if x not in heads]
+    # the guide names every tab the program has
+    tabs = re.findall(r"\['([A-Z][\w ]+)', ", (root / "app" / "web" / "js" / "app.js").read_text(encoding="utf-8").split("const TABS")[1].split("};")[0])
+    assert "Guide" in tabs and not [t for t in tabs if t not in guide]

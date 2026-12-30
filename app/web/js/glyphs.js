@@ -1,17 +1,12 @@
-// One look for each kind of annotation, wherever it's drawn: on the video, the timeline, the map,
-// the tool buttons and the table. The color comes from the definition; the shape from the kind.
-//   point        ● circle
-//   line         ▲ arrow, pointing to the line's second end (on the map and timeline: its true bearing)
-//   moment       ◆ diamond (an event with no length)
-//   span         ■ square on the picture and map; a bar on the timeline
-export const SHAPES = { point: 'circle', line: 'arrow', moment: 'diamond', span: 'square' };
+// One look for each kind of mark, wherever it's drawn: on the video, the timeline, the map and in the side pane.
+// The color comes from the definition; the shape from what it is:
+//   target   ◎ a point placed on the frame (body parts, landmarks, measurement points)
+//   circle   ● a position (a step on the map, a midline point)
+//   arrow    ▲ a heading, pointing the way the animal faces (on the map and timeline: its true bearing)
+//   diamond  ◆ a moment: a behavior
+//   square   ■ a state, or a stretch of time (a bar on the timeline)
+//   x        ✕ a step with no position
 export const OUTLINE = 'rgba(0,0,0,.8)';
-
-export function shapeOf(kind, def) {
-  if (kind === 'point') return 'target';
-  if (kind === 'line') return 'arrow';
-  return def?.span ? 'square' : 'diamond';
-}
 
 function path(g, shape, x, y, r, angle) {
   g.beginPath();

@@ -1,6 +1,6 @@
 // Annotate › Follow: going through the time the drone has one animal in view, one step at a time on a UTC grid.
 // At each step, in any order and all optional: the state (carried on from the step before), body parts that can be
-// seen, a heading line down the midline (head end first), behaviours at their own frame, and a note. Each change is
+// seen, a heading line down the midline (head end first), behaviors at their own frame, and a note. Each change is
 // saved at once; anything not marked wasn't seen. Enter goes on to the next step.
 import { h, api, busy, toast, num, worldToPixel, fmt, unitOf } from './util.js';
 import { drawGlyph, glyphEl } from './glyphs.js';
@@ -13,6 +13,7 @@ const R = 6.5;          // a point's ring, px on screen
 export class Follows {
   constructor(ann) {
     this.ann = ann; this.A = ann.A; this.list = []; this.rows = []; this.behs = []; this.proposers = [];
+    this.tableFor = null;       // the follow whose step table is shown (View table)
     this.active = null; this.k = 0; this.draft = null; this.suggest = []; this.arm = null; this.selMark = null;
   }
   get v() { return this.A.viewer; }
@@ -57,6 +58,8 @@ export class Follows {
     if (k < 0) return toast('That is the first step of the follow.');
     if (n != null && k >= n) { toast('That is the end of the follow. Reopen it (below) to carry on.'); k = n - 1; }
     this.k = k; this.arm = null; this.selMark = null;
+    for (const w of ['focus', 'sel'])            // a step picked earlier stops being picked once another step is open
+      if (this.ann[w]?.startsWith('iv:') && this.ann[w] !== `iv:${b.id}:${k}`) this.ann[w] = null;
     const r = this.row(k), prev = this.row(k - 1) || [...this.rows].filter(x => x.follow === b.id && x.k < k).sort((a, c) => c.k - a.k)[0];
     this.draft = r ? { state: r.state, points: { ...r.points_px }, others: { ...r.others_px }, heading: r.heading_px, note: r.note, saved: true }
       : { state: prev?.state || 'above', points: {}, others: {}, heading: null, note: '', saved: false };
@@ -117,7 +120,7 @@ export class Follows {
       d.heading = [a.pts[0], p]; this.arm = null; this.selMark = 'h'; return this.changed();
     }
   }
-  /** A behaviour at the frame on screen; it belongs to the step whose moment is nearest. */
+  /** A behavior at the frame on screen; it belongs to the step whose moment is nearest. */
   async behave(b, name = '') {
     if (this.ann.nameless()) return;
     const here = this.ann.here();
@@ -263,21 +266,75 @@ export class Follows {
   tick() { const el = document.getElementById('follow-when'); if (el) el.textContent = this.when(); }
 
   // ---------------------------------------------------------------- the Follow tab
+  /** Every follow of the flight, of every animal, in time order: click one to go to its start, Continue to open it. */
+  listing() {
+    const list = [...this.list].sort((a, c) => (a.start_utc ?? 0) - (c.start_utc ?? 0));
+    return [h('h3', {}, 'Follows'), list.length ? h('div', { class: 'tablewrap', 'data-keep': 'follow-list', style: 'max-height:320px' }, h('table', { class: 'marks bouts' },
+      h('tr', {}, ['Animal', 'Follow', 'Time', 'Steps', ''].map(x => h('th', {}, x))),
+      list.map(x => { const n = this.rows.filter(r => r.follow === x.id).length, an = this.ann.animals.find(a => a.id === x.animal);
+        return h('tr', { style: 'cursor:pointer', title: 'Go to its start', onclick: () => { if (x.start_utc != null) this.A.goUTC(x.start_utc + 0.0005); } },
+          h('td', {}, h('b', {}, an?.label ?? '?'), an?.catalog ? h('span', { class: 'muted' }, ` ${an.catalog}`) : null), h('td', {}, x.label),
+          h('td', { class: 'mono' }, `${fmt.time(x.start_utc, 0)}–${x.end_utc == null ? 'open' : fmt.time(x.end_utc, 0)}`), h('td', { class: 'muted' }, String(n)),
+          h('td', { class: 'acts' }, h('button', { class: this.tableFor === x.id ? 'on' : null, title: 'Show its steps and behaviors below', onclick: e => { e.stopPropagation(); this.tableFor = this.tableFor === x.id ? null : x.id; this.ann.renderSide(); } }, 'View table'),
+            h('button', { onclick: e => { e.stopPropagation(); this.open(x.id); } }, 'Continue'),
+            h('button', { 'aria-label': 'Delete follow', title: 'Delete this follow, its steps and behaviors', onclick: e => { e.stopPropagation(); if (confirm(`Delete follow ${x.label}, its ${n} steps and its behaviors?`)) busy(e.target, () => this.ann.call(`flight/${this.fid}/follows/${x.id}`, null, 'DELETE')); } }, '×'))); })))
+      : h('p', { class: 'muted' }, 'No follows yet.'),
+      this.tableFor && this.follow(this.tableFor) ? this.stepTable() : null];
+  }
+  /** The step of the follow in the table that the frame on screen is at, if any. */
+  stepHere(b = this.follow(this.tableFor)) {
+    const v = this.v; if (!b || !v?.clip || b.grid0_utc == null) return null;
+    const u0 = this.A.utc0(v.clip); if (u0 == null) return null;
+    const k = Math.round((u0 + v.t - b.grid0_utc) / b.interval_s), n = this.count(b);
+    return k < 0 || (n != null && k >= n) ? null : k;
+  }
+  /** A follow's steps in order, each with the behaviors that belong to it (the ones nearest it in time). A step with a
+   *  behavior but nothing marked yet is shown too. Clicking a step goes to it; Edit opens the follow there. */
+  stepTable() {
+    const b = this.follow(this.tableFor); if (!b) return h('div', { id: 'step-table' });
+    const rows = this.rows.filter(r => r.follow === b.id), behs = this.behs.filter(x => x.follow === b.id);
+    const ks = [...new Set([...rows.map(r => r.k), ...behs.map(x => x.step).filter(k => k != null)])].sort((a, c) => a - c), here = this.stepHere(b);
+    const look = (r, k, utc) => {
+      this.ann.focus = `iv:${b.id}:${k}`;
+      if (r?.clip) { r.clip === this.A.cid ? this.v.seek(r.media_s + 0.0002) : this.A.openClip(r.clip, r.media_s + 0.0002); }
+      else if (utc != null) this.A.goUTC(utc + 0.0005);
+      this.v.draw();
+    };
+    return h('div', { id: 'step-table', class: 'box' },
+      h('div', { class: 'row' }, h('b', { class: 'grow' }, `Steps of follow ${b.label}`), h('span', { class: 'muted' }, `${rows.length} marked, ${behs.length} behavior${behs.length === 1 ? '' : 's'}`),
+        h('button', { onclick: () => { this.tableFor = null; this.ann.renderSide(); } }, 'Hide table')),
+      ks.length ? h('div', { class: 'tablewrap', 'data-keep': 'step-table', style: 'max-height:440px' }, h('table', { class: 'marks steps' },
+        h('tr', {}, ['Step', 'State', 'Marked', 'Heading', 'Behaviors', ''].map(x => h('th', {}, x))),
+        ks.map(k => {
+          const r = rows.find(x => x.k === k), bs = behs.filter(x => x.step === k), utc = r?.utc ?? (b.grid0_utc == null ? null : b.grid0_utc + k * b.interval_s);
+          const st = r && STATES[r.state], why = r ? [r.flags.join(', '), r.note].filter(Boolean).join(' · ') : '';
+          const marked = r ? [...Object.keys(r.points_px).map(p => this.part(p).name.split(' ')[0]), ...Object.keys(r.others_px)].join(', ') : '';
+          return h('tr', { 'data-k': String(k), class: k === here ? 'cur' : null, style: 'cursor:pointer', title: 'Go to this step', onclick: () => look(r, k, utc) },
+            h('td', {}, h('b', {}, String(k + 1)), h('div', { class: 'mono muted' }, utc == null ? '' : fmt.time(utc, 0))),
+            h('td', { title: st ? st[0] : 'Not marked yet' }, st ? [glyphEl('square', 4, st[2]), st[0].split(' ')[0]] : h('span', { class: 'muted' }, '–')),
+            h('td', {}, marked || (r ? '–' : '')),
+            h('td', { title: why || null }, r?.heading == null ? '' : `${num(r.heading, 0)}°`, r?.flags.length ? h('span', { class: 'flag' }, ' ⚑') : null, r?.note ? ' ✎' : null),
+            h('td', {}, bs.map(x => h('div', { class: 'beh', title: 'Go to this behavior', onclick: e => { e.stopPropagation(); this.ann.go({ beh: x }); } },
+              glyphEl('diamond', 4, this.beh(x.type).color), `${x.type_name}${utc != null ? ` ${x.utc - utc >= 0 ? '+' : '−'}${num(Math.abs(x.utc - utc), 1)} s` : ''}`,
+              h('button', { class: 'mini', title: 'Move it to the frame on screen', 'aria-label': 'Move to the frame on screen', onclick: e => { e.stopPropagation(); busy(e.target, () => this.ann.retime(x)); } }, '⇤'),
+              h('button', { class: 'mini', title: 'Delete it', 'aria-label': 'Delete behavior', onclick: e => { e.stopPropagation(); this.unbehave(x); } }, '×')))),
+            h('td', { class: 'acts' }, h('button', { class: 'mini', title: 'Open the follow at this step', onclick: e => { e.stopPropagation(); this.open(b.id, k); } }, 'Edit')));
+        })))
+        : h('p', { class: 'muted' }, 'No steps marked yet.'),
+      h('p', { class: 'muted' }, 'Behaviors are listed with the step nearest them in time, with how long after (+) or before (−) it they were. ⚑: hover for why a step is flagged. Speeds and other measures are in Metrics, and every step in detail in Export › Steps.'));
+  }
   tab() {
-    const A = this.A, an = this.ann.animal, b = this.follow();
-    const head = [this.ann.animalPicker(), this.ann.whoNote()];
+    const A = this.A, b = this.follow();
+    const head = [this.ann.whoNote()];
     if (!b) {
-      const mine = this.list.filter(x => x.animal === an);
       return [...head, h('div', { class: 'box bout' },
-        h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Follows'),
-          h('select', { 'aria-label': 'Step', title: 'Time between steps', onchange: e => { A.ui.follow_step_s = +e.target.value; A.saveUI(); } },
-            [0.5, 1, 2, 5].map(s => h('option', { value: String(s), selected: s === (A.ui.follow_step_s || 1) }, `every ${s} s`))),
-          h('button', { class: 'primary', onclick: e => busy(e.target, () => this.start()) }, 'Start follow here')),
-        h('p', { class: 'muted' }, 'A follow is while the drone has this animal in view: the time its behaviours are counted over. Start it on the frame where the animal comes into view; then go through it one step at a time.'),
-        mine.length ? h('table', { class: 'bouts' }, mine.map(x => { const n = this.rows.filter(r => r.follow === x.id).length;
-          return h('tr', {}, h('td', {}, h('b', {}, x.label)), h('td', { class: 'mono' }, `${fmt.time(x.start_utc, 0)}–${x.end_utc == null ? 'open' : fmt.time(x.end_utc, 0)}`), h('td', { class: 'muted' }, `${n} step${n === 1 ? '' : 's'}`),
-            h('td', {}, h('button', { onclick: () => this.open(x.id) }, 'Continue'), h('button', { 'aria-label': 'Delete follow', title: 'Delete this follow, its steps and behaviours', onclick: e => { if (confirm(`Delete follow ${x.label}, its ${n} steps and its behaviours?`)) busy(e.target, () => this.ann.call(`flight/${this.fid}/follows/${x.id}`, null, 'DELETE')); } }, '×'))); }))
-          : h('p', { class: 'muted' }, 'No follows of this animal yet.'))];
+        h('b', {}, 'New follow'),
+        this.ann.animalPicker(),
+        h('div', { class: 'row' }, h('select', { 'aria-label': 'Step', title: 'Time between steps', onchange: e => { A.ui.follow_step_s = +e.target.value; A.saveUI(); } },
+            [0.5, 1, 2, 5].map(s => h('option', { value: String(s), selected: s === (A.ui.follow_step_s || 1) }, `steps every ${s} s`))),
+          h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: e => busy(e.target, () => this.start()) }, 'Start follow here')),
+        h('p', { class: 'muted' }, 'A follow is while the drone has the animal in view: the time its behaviors are counted over. Start it on the frame where the animal comes into view; then go through it one step at a time.')),
+        this.listing()];
     }
     const d = this.draft || { points: {}, others: {}, heading: null }, n = this.count(b), r = this.row(this.k);
     const chip = (label, key, on, f, color, title) => h('button', { class: 'chipbtn' + (on ? ' on' : ''), style: color ? `--c:${color}` : null, onclick: f, title: title || (key ? `Key ${key.toUpperCase()}` : null) }, key && h('kbd', {}, key.toUpperCase()), label);
@@ -293,10 +350,12 @@ export class Follows {
     const otherIn = h('input', { type: 'text', id: 'other-name', list: 'other-names', placeholder: 'Other point: name, then Enter (5)', 'aria-label': 'Name of an other point', style: 'width:15em',
       onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value.trim(); if (v) { e.target.blur(); this.arming({ kind: 'other', name: v }); } } else if (e.key === 'Escape') e.target.blur(); } });
     const sb = this.stepBehs();
+    const reassign = aid => busy(null, async () => { if (aid !== b.animal) { await this.ann.call(`flight/${this.fid}/follows/${b.id}`, { animal: aid }, 'PATCH'); toast(`Follow ${this.label(b.id)} is now of animal ${this.ann.label(aid)}.`); } });
     return [...head, h('div', { class: 'box bout on' },
       h('div', { class: 'row' }, h('b', { class: 'grow' }, `Follow ${b.label}: step ${this.k + 1}${n ? ` of ${n}` : ''}`),
         h('button', { title: 'Back one step without saving ([ or Page Up)', onclick: () => this.go(this.k - 1) }, '◀'), h('button', { title: 'On one step without saving (] or Page Down)', onclick: () => this.go(this.k + 1) }, '▶'), h('button', { class: 'primary', title: 'Save and go to the next step (Enter)', onclick: () => this.next() }, 'Next')),
       h('p', { class: 'muted', id: 'follow-when' }, this.when()),
+      this.ann.animalPicker(b.animal, reassign),
       h('h4', {}, '1  State'), h('div', { class: 'row' }, Object.entries(STATES).map(([s, [name, key, c]]) => chip(name, key, d.state === s, () => this.setState(s), c))),
       h('h4', {}, '2  Position'),
       h('table', { class: 'marks' }, parts, others),
@@ -325,18 +384,20 @@ export class Follows {
       h('p', { class: 'muted' }, 'Anything not marked at a step counts as not seen. Click a mark to select it: drag to move it, Delete removes it. Keys are listed in Settings › Shortcuts.')];
   }
 
-  // ---------------------------------------------------------------- for the timeline, map and Data tab
-  /** Per animal: its follows and its state at each step (stretches), one track mark per step, and behaviours. */
+  // ---------------------------------------------------------------- for the timeline and map
+  /** Per animal: its follows and its state at each step (stretches), one track mark per step, and behaviors. */
   lanes() {
     const out = {};
     for (const b of this.list) {
       const o = (out[b.animal] ??= { follows: [], states: [], track: [], behs: [] });
-      if (b.start_utc != null) o.follows.push({ u0: b.start_utc, u1: b.end_utc, id: b.id, label: b.label });
       const rs = this.rows.filter(r => r.follow === b.id && r.utc != null).sort((x, y) => x.k - y.k);
+      if (b.start_utc != null) o.follows.push({ u0: b.start_utc, u1: b.end_utc, id: b.id, label: b.label, last: rs.length ? rs.at(-1).utc + b.interval_s : null });
       for (const r of rs) {
-        const half = b.interval_s / 2, last = o.states.at(-1);
-        if (last && last.state === r.state && last.k === r.k - 1 && last.follow === b.id) { last.u1 = r.utc + half; last.k = r.k; }
-        else o.states.push({ state: r.state, u0: r.utc - half, u1: r.utc + half, k: r.k, follow: b.id, color: STATES[r.state][2] });
+        // a step's state holds from its moment to the next step's, within the follow (never before its start or after its end)
+        const last = o.states.at(-1), u0 = Math.max(r.utc, b.start_utc ?? r.utc), u1 = Math.min(r.utc + b.interval_s, b.end_utc ?? Infinity);
+        if (u1 <= u0) continue;
+        if (last && last.state === r.state && last.k === r.k - 1 && last.follow === b.id) { last.u1 = u1; last.k = r.k; }
+        else o.states.push({ state: r.state, u0, u1, k: r.k, follow: b.id, color: STATES[r.state][2] });
         if (r.state === 'out') continue;
         const shape = r.heading != null ? 'arrow' : r.lat != null || r.pos_px ? 'circle' : 'x';
         o.track.push({ u0: r.utc, shape, bearing: r.heading ?? 0, color: STATES[r.state][2], it: { step: r },

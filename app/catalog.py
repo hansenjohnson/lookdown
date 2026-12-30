@@ -1,4 +1,4 @@
-"""What a data folder holds: its videos, SRTs, flight logs and lidar logs, each read once.
+"""What a data folder holds: its videos, SRTs, flight logs, lidar logs and vessel tracks, each read once.
 
 Reading a file (opening a video, parsing a log) is the slow part of finding flights. What was read is
 remembered in the project's cache folder, by each file's path, size and date, so a later search reads
@@ -18,10 +18,10 @@ from pathlib import Path, PurePosixPath
 import numpy as np
 
 from . import importers, media
-from .config import write_json
+from .config import read_json, write_json
 from .importers import dji_srt
 
-VERSION = 1
+VERSION = 2                 # 2: vessel tracks are recognized (files read before as "other" are read again)
 SKIP_DIRS = {"_scratch", "__MACOSX", "$RECYCLE.BIN", "System Volume Information", "node_modules"}
 LOG_TYPES = {".csv", ".txt", ".tsv"}
 WANTED = media.VIDEO_TYPES | LOG_TYPES | {".srt", ".lrf"}
@@ -77,18 +77,15 @@ class Catalog:
         self.root, self.file, self.files = root, file, {}
         self.lock = threading.Lock()
         if file:
-            try:
-                got = json.loads(file.read_text(encoding="utf-8"))
-                if got.get("version") == VERSION and isinstance(got.get("files"), dict):
-                    self.files = got["files"]
-            except (OSError, ValueError):
-                pass
+            got = read_json(file, {}, "The list of what the data folder holds")       # damaged: read again from the files
+            if isinstance(got, dict) and got.get("version") == VERSION and isinstance(got.get("files"), dict):
+                self.files = got["files"]
 
     def save(self):
         if self.file:
             with self.lock:
                 data = json.loads(json.dumps({"version": VERSION, "files": self.files}, default=_plain))
-            write_json(self.file, data)
+            write_json(self.file, data, keep=False)        # it can always be made again
 
     def walk(self, sub: str = "") -> dict[str, tuple[int, int]]:
         """Every file of a wanted type under the root (or a folder of it): path -> (size, date). Only names and sizes are looked at."""

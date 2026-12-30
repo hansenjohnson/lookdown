@@ -118,19 +118,22 @@ export const UNIT_CHOICES = {
   speed: { mps: 'm/s', kmh: 'km/h', mph: 'mph', kn: 'kn (knots)' },
   alt: { m: 'm', ft: 'ft' },
   dist: { m: 'm', cm: 'cm', ft: 'ft', yd: 'yd' },
+  far: { m: 'm', km: 'km', yd: 'yd', nmi: 'nmi (nautical miles)', mi: 'mi (miles)' },
   pos: { dd: 'Decimal degrees (47.80022°)', ddm: 'Degrees, decimal minutes (47° 48.013′)', dms: 'Degrees, minutes, seconds (47° 48′ 00.8″)' },
   time: { utc: 'UTC', local: 'Local (the flight’s time zone)' },
 };
-export const DEFAULT_UNITS = { speed: 'mps', alt: 'm', dist: 'm', pos: 'dd', time: 'utc' };
+export const DEFAULT_UNITS = { speed: 'mps', alt: 'm', dist: 'm', far: 'm', pos: 'dd', time: 'utc' };
 const FACTOR = {
   speed: { mps: [1, 'm/s', 2], kmh: [3.6, 'km/h', 1], mph: [2.2369363, 'mph', 1], kn: [1.9438445, 'kn', 1] },
   alt: { m: [1, 'm', 1], ft: [3.2808399, 'ft', 0] },
   dist: { m: [1, 'm', 2], cm: [100, 'cm', 0], ft: [3.2808399, 'ft', 1], yd: [1.0936133, 'yd', 2] },
+  far: { m: [1, 'm', 0], km: [0.001, 'km', 3], yd: [1.0936133, 'yd', 0], nmi: [1 / 1852, 'nmi', 3], mi: [1 / 1609.344, 'mi', 3] },
 };
 export const units = { ...DEFAULT_UNITS, tz: 0 };
 /** Take this computer's choice of units, and the open flight's time zone. */
 export function setUnits(u, tz) { Object.assign(units, DEFAULT_UNITS, u || {}, { tz: tz || 0 }); }
-/** A value in SI as the chosen unit: num and label. kind is speed, alt or dist. */
+/** A value in SI as the chosen unit: num and label. kind is speed, alt, dist (short distances: the animal, positions' uncertainty)
+ *  or far (long distances: the vessel, the map's ruler and grid). */
 export const conv = (kind, v) => v == null ? null : v * FACTOR[kind][units[kind]][0];
 export const unitOf = kind => FACTOR[kind][units[kind]][1];
 const show = (kind, v, n) => { const [k, u, d] = FACTOR[kind][units[kind]]; return v == null ? '–' : num(v * k, n ?? d, ' ' + u); };
@@ -144,6 +147,7 @@ export const fmt = {
   speed: (v, n) => show('speed', v, n),
   alt: (v, n) => show('alt', v, n),
   dist: (v, n) => show('dist', v, n),
+  far: (v, n) => show('far', v, n),
   pos: (lat, lon) => lat == null ? '–' : units.pos === 'dd' ? `${lat.toFixed(6)}, ${lon.toFixed(6)}` : `${angle(lat, 'N', 'S', units.pos)}, ${angle(lon, 'E', 'W', units.pos)}`,
   /** A time of day in the chosen zone. */
   time: (utc, ms = 2) => clock(utc, units.time === 'local' ? units.tz : 0, ms),
@@ -167,28 +171,55 @@ export function along(pts, f) {
   }
   return [pts.at(-1), [0, 0]];
 }
-/** A Bezier curve with the clicked points as control points (the same as measure.bezier in Python). */
-export function bezier(pts, n = 120) {
+/** A smooth curve through every point (centripetal Catmull-Rom: no loops or overshoot), as a dense polyline; the same as
+ *  measure.spline in Python. Point i of `pts` is at index i * per of the result. */
+export function spline(pts, per = 0) {
   if (pts.length < 3) return pts.map(p => [...p]);
-  const k = pts.length - 1, C = [1]; for (let i = 1; i <= k; i++) C.push(C[i - 1] * (k - i + 1) / i);
-  return Array.from({ length: n }, (_, j) => { const t = j / (n - 1); let x = 0, y = 0;
-    for (let i = 0; i <= k; i++) { const b = C[i] * t ** i * (1 - t) ** (k - i); x += b * pts[i][0]; y += b * pts[i][1]; } return [x, y]; });
+  per = per || Math.max(4, Math.floor(120 / (pts.length - 1)));
+  const P = pts.map(p => [+p[0], +p[1]]), ext = [[2 * P[0][0] - P[1][0], 2 * P[0][1] - P[1][1]], ...P, [2 * P.at(-1)[0] - P.at(-2)[0], 2 * P.at(-1)[1] - P.at(-2)[1]]];
+  const lerp = (a, b, ta, tb, t) => [(tb - t) / (tb - ta) * a[0] + (t - ta) / (tb - ta) * b[0], (tb - t) / (tb - ta) * a[1] + (t - ta) / (tb - ta) * b[1]];
+  const out = [];
+  for (let i = 1; i < ext.length - 2; i++) {
+    const [p0, p1, p2, p3] = [ext[i - 1], ext[i], ext[i + 1], ext[i + 2]], d = (a, b) => Math.max(Math.hypot(b[0] - a[0], b[1] - a[1]), 1e-9) ** 0.5;
+    const t0 = 0, t1 = t0 + d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3);
+    for (let j = 0; j < per; j++) {
+      const t = t1 + (t2 - t1) * j / per, a1 = lerp(p0, p1, t0, t1, t), a2 = lerp(p1, p2, t1, t2, t), a3 = lerp(p2, p3, t2, t3, t);
+      out.push(lerp(lerp(a1, a2, t0, t2, t), lerp(a2, a3, t1, t3, t), t1, t2, t));
+    }
+  }
+  out.push([...P.at(-1)]);
+  return out;
+}
+/** How far along a polyline (0 to 1) the point nearest p is. */
+export function fractionAlong(pts, p) {
+  let best = 0, bd = Infinity, run = 0;
+  const total = pathLength(pts) || 1;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], s2 = dx * dx + dy * dy, s = Math.sqrt(s2);
+    const t = s2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / s2)) : 0;
+    const d = Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+    if (d < bd) { bd = d; best = (run + t * s) / total; }
+    run += s;
+  }
+  return best;
 }
 export const pathLength = pts => pts.slice(1).reduce((a, b, i) => a + Math.hypot(b[0] - pts[i][0], b[1] - pts[i][1]), 0);
 
-/** Where the picture changes most along a ray from p in direction d, between lo and hi pixels out: a guess at an edge.
- *  img: {data, width, height} (an ImageData). Brightness is smoothed over a few pixels first, so glints and ripples count less. */
-export function findEdge(img, p, d, lo, hi) {
-  const lum = [], sc = img.scale || 1, W = img.raw ? img.raw.width : img.width;
-  for (let t = 0; t <= hi; t++) {
-    const x = Math.round(p[0] + d[0] * t), y = Math.round(p[1] + d[1] * t);
-    if (x < 0 || y < 0 || x >= img.width || y >= img.height) break;
-    const i = (Math.floor(y * sc) * W + Math.floor(x * sc)) * 4;
-    lum.push(0.299 * img.data[i] + 0.587 * img.data[i + 1] + 0.114 * img.data[i + 2]);
-  }
-  if (lum.length < lo + 6) return null;
-  const k = Math.max(2, Math.round(hi / 60)), sm = lum.map((_, i) => { let s = 0, n = 0; for (let j = Math.max(0, i - k); j <= Math.min(lum.length - 1, i + k); j++) { s += lum[j]; n++; } return s / n; });
-  let best = null, bv = 0;
-  for (let t = Math.max(lo, k + 1); t < sm.length - k - 1; t++) { const g = Math.abs(sm[t + k] - sm[t - k]); if (g > bv) { bv = g; best = t; } }
-  return best;
+
+/** The survey vessel at UTC u, from its track ({utc, lat, lon, gap_s}): position interpolated between fixes (not across a gap),
+ *  and course over ground along that stretch (null if it barely moved). Null outside the track or in a gap. */
+export function vesselAt(tr, u) {
+  const T = tr?.utc; if (!T?.length || u == null || u < T[0] || u > T.at(-1)) return null;
+  let a = 0, b = T.length - 1; while (b - a > 1) { const m = (a + b) >> 1; T[m] <= u ? a = m : b = m; }
+  if (T[b] - T[a] > tr.gap_s) return null;
+  const f = T[b] > T[a] ? (u - T[a]) / (T[b] - T[a]) : 0, lat = tr.lat[a] + f * (tr.lat[b] - tr.lat[a]), lon = tr.lon[a] + f * (tr.lon[b] - tr.lon[a]);
+  const n = 111132.95, e = 111412.84 * Math.cos(lat * Math.PI / 180), dx = (tr.lon[b] - tr.lon[a]) * e, dy = (tr.lat[b] - tr.lat[a]) * n;
+  return { lat, lon, course: Math.hypot(dx, dy) > 1 ? (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 : null };
+}
+/** The vessel's track split at its gaps: lists of [lat, lon]. */
+export function vesselSegments(tr) {
+  const out = []; let cur = [];
+  tr?.utc?.forEach((u, i) => { if (i && u - tr.utc[i - 1] > tr.gap_s) { if (cur.length) out.push(cur); cur = []; } cur.push([tr.lat[i], tr.lon[i]]); });
+  if (cur.length) out.push(cur);
+  return out;
 }

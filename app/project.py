@@ -19,14 +19,16 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
-from . import __version__, importers, media
+from . import __version__, importers
 from .catalog import Catalog
-from .config import add_recent, projects_dir, save_settings, settings, write_json
+from .config import add_recent, projects_dir, read_json, save_settings, settings, write_json
 from .annotations import DEFAULT_TEMPLATE, Store, check_template, merged
-from .flight import PLATFORMS, Flight, parsed
+from .flight import PLATFORMS, Flight
 
 FORMAT = 1
 
+
+KIND_NAMES = {"log": "flight log", "lidar": "lidar log", "vessel": "vessel track"}
 
 class ProjectError(Exception):
     pass
@@ -36,28 +38,10 @@ def _id(prefix: str) -> str:
     return prefix + secrets.token_hex(4)
 
 
-def _upgrade(data: dict) -> None:
-    """Small changes to projects made by earlier versions (until 1.0.0, only those that are easy)."""
-    v = tuple(int(x) for x in re.findall(r"\d+", str(data.get("app_version", "0")))[:3])
-    if v < (0, 6, 1):           # 0.6.1: a blow is a moment (its start), not a span
-        for d in data.get("template", {}).get("events", []):
-            if d.get("id") == "blow":
-                d["span"] = False
-    if v < (0, 8, 0):           # 0.8: the body length is a multi-point line from the rostrum, with widths every 10%; Measure can bend too
-        for d in data.get("template", {}).get("lines", []):
-            if d.get("id") == "axis" and "multi" not in d:
-                d.update(multi=True, widths=10, note="Click the rostrum tip, then points down the midline, then the fluke notch. "
-                         "Enter (or a click on the last point) finishes.")
-                if d.get("name") == "Body axis":
-                    d.update(name="Body length", **{"from": "rostrum", "to": "fluke_notch"})
-            if d.get("id") == "measure" and "multi" not in d:
-                d["multi"] = True
-
-
 class Project:
     def __init__(self, folder: Path, data: dict):
         self.folder, self.data, self._flights, self._stores = folder, data, {}, {}
-        self.data["template"] = merged(self.data.get("template"))      # before 0.10: other definitions, so the defaults
+        self.data["template"] = merged(self.data.get("template"))      # with any settings added since it was saved
 
     # ------------------------------------------------------------ files
     @classmethod
@@ -88,22 +72,15 @@ class Project:
 
     @classmethod
     def load(cls, folder: Path) -> "Project":
-        try:
-            data = json.loads((folder / "project.json").read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raise ProjectError(f"There is no project in {folder}.") from None
-        except (OSError, ValueError) as e:
-            raise ProjectError(f"The project in {folder} can't be read: {e}") from e
-        if data.get("format") != FORMAT:
+        f = folder / "project.json"
+        if not f.exists() and not (folder / ".project.json.bak").exists():
+            raise ProjectError(f"There is no project in {folder}.")
+        data = read_json(f, None, f"The project file in {folder}")
+        if not isinstance(data, dict):
+            raise ProjectError(f"The project in {folder} can't be read.")
+        if data.get("format") != FORMAT or "id" not in data:
             raise ProjectError(f"This project was saved in format {data.get('format')}, and this version reads format {FORMAT}.")
-        _upgrade(data)
         p = cls(folder, data)
-        if "id" not in data or "data_root" in data:      # before 0.12: the data folder was kept in the project
-            old = data.pop("data_root", None)
-            data.setdefault("id", _id("p"))
-            if old and not p._roots().get(data["id"]):
-                save_settings({"data_roots": {**p._roots(), data["id"]: old}})
-            p.save()
         add_recent(folder)
         return p
 
@@ -220,7 +197,7 @@ class Project:
         for f in chosen:
             if f.get("platform") not in PLATFORMS:
                 raise ProjectError("Choose a platform for every flight.")
-            files = [f.get("log"), f.get("lidar")] + [x for c in f["clips"] for x in (c.get("path"), c.get("srt"), c.get("proxy"))]
+            files = [f.get("log"), f.get("lidar"), f.get("vessel")] + [x for c in f["clips"] for x in (c.get("path"), c.get("srt"), c.get("proxy"))]
             for x in files:
                 if x:
                     self.path(x["path"] if isinstance(x, dict) else x)
@@ -228,7 +205,7 @@ class Project:
                 "id": _id("f"), "name": str(f["name"]).strip() or "Flight", "platform": f["platform"], "tz_h": float(f["tz_h"]),
                 "created_is_local": bool(f.get("created_is_local")), "launch_height_m": None, "height_source": "auto",
                 "heading_ref": None, "heading_offset_deg": 0.0, "log_nudge_s": 0.0, "camera": None, "notes": "",
-                "log": f.get("log"), "lidar": f.get("lidar"), "match_note": f.get("match_note"),
+                "log": f.get("log"), "lidar": f.get("lidar"), "vessel": f.get("vessel"), "vessel_offset_s": 0.0, "match_note": f.get("match_note"),
                 "clips": [{"id": _id("c"), "name": c["name"], "path": c["path"], "srt": c.get("srt"), "proxy": c.get("proxy"),
                            "media": c["media"], "anchor": None} for c in f["clips"]]})
         self.data["flights"].sort(key=lambda f: min((c["media"].get("created") or 0 for c in f["clips"]), default=0))
@@ -241,14 +218,17 @@ class Project:
               "height_source": lambda v: v if v in ("auto", "lidar", "barometer") else _bad("height source"),
               "heading_ref": lambda v: v if v in (None, "true", "magnetic") else _bad("heading reference"),
               "heading_offset_deg": lambda v: _num(v, -180, 180), "log_nudge_s": lambda v: _num(v, -3600, 3600),
-              "camera": lambda v: _camera(v)}
+              "vessel_offset_s": lambda v: _num(v, -3600, 3600),
+              "camera": lambda v: _camera(v), "created_is_local": bool, "match_note": lambda v: None if not v else str(v)[:500]}
 
     def update_flight(self, fid: str, changes: dict):
         rec = self.record(fid)
         clean = {}
         for k, v in changes.items():
-            if k in ("log", "lidar"):
+            if k in ("log", "lidar", "vessel"):
                 clean[k] = self._log_file(k, v)
+                if k == "vessel" and (clean[k] or {}).get("path") != (rec.get("vessel") or {}).get("path"):
+                    clean["vessel_offset_s"] = 0.0          # a correction for another file's clock
                 if k == "log" and (clean[k] or {}).get("path") != (rec.get("log") or {}).get("path"):
                     clean.update(motion=None, log_nudge_s=0.0, match_note=None)      # worked out against the old log
                 continue
@@ -269,13 +249,80 @@ class Project:
             raise ProjectError(f"{path} isn't in the data folder.")
         who = importers.identify(p)
         if not who or who[0] != kind:
-            raise ProjectError(f"{p.name} isn't a {'flight' if kind == 'log' else 'lidar'} log that can be read.")
+            raise ProjectError(f"{p.name} isn't a {KIND_NAMES[kind]} that can be read.")
         return {"path": PurePosixPath(str(path)).as_posix(), "importer": who[1]}
 
     def set_ignored(self, folders: list[str]):
         """Folders of the data folder whose videos aren't offered as flights, such as another drone's."""
         self.data["ignored"] = sorted({PurePosixPath(str(x)).as_posix() for x in folders if str(x).strip()})
         self.save()
+
+    # ------------------------------------------------------------ a flight's clips
+    def remove_clip(self, fid: str, cid: str):
+        """Take a clip out of a flight (one that doesn't belong, such as a video from another day). Its files aren't touched."""
+        rec = self.record(fid)
+        c = next((c for c in rec["clips"] if c["id"] == cid), None)
+        if not c:
+            raise ProjectError("That clip isn't in this flight.")
+        if len(rec["clips"]) == 1:
+            raise ProjectError("That is the flight's only clip. Remove the flight instead.")
+        if cid in json.dumps(self.store(fid).data):
+            raise ProjectError(f"{c['name']} has annotations. Delete them first, or keep the clip.")
+        rec["clips"] = [x for x in rec["clips"] if x["id"] != cid]
+        self.save()
+
+    def reload_flight(self, fid: str) -> dict:
+        """Look in the flight's folders again: read changed videos again, and add videos that are in no flight, such as a clip taken out by mistake."""
+        rec = self.record(fid)
+        if not self.root.is_dir():
+            raise ProjectError(f"The data folder {self.root} isn't there. Is the drive connected?")
+        folders = sorted({str(PurePosixPath(c["path"]).parent) for c in rec["clips"]})
+        cat = self.catalog()
+        for d in folders:
+            cat.refresh("" if d == "." else d)
+        files = cat.files
+        have = {c["path"] for f in self.data["flights"] for c in f["clips"]}
+        changed, missing, added = [], [], []
+        for c in rec["clips"]:
+            e = files.get(c["path"])
+            if not e:
+                missing.append(c["name"])
+            elif "problem" not in e and e["info"] != c["media"]:
+                c["media"] = e["info"]
+                changed.append(c["name"])
+        side = {rel: e for rel, e in files.items() if e.get("kind") in ("srt", "lrf") and "problem" not in e}
+        for rel, e in sorted(files.items()):
+            pp = PurePosixPath(rel)
+            if e.get("kind") != "video" or "problem" in e or rel in have or str(pp.parent) not in folders:
+                continue
+            pick = lambda ext: next((r for r in side if PurePosixPath(r).parent == pp.parent and PurePosixPath(r).stem.lower() == pp.stem.lower()
+                                     and r.lower().endswith(ext)), None)
+            rec["clips"].append({"id": _id("c"), "name": pp.stem, "path": rel, "srt": pick(".srt"), "proxy": pick(".lrf"), "media": e["info"], "anchor": None})
+            added.append(pp.stem)
+        if added:
+            rec["clips"].sort(key=lambda c: (c["media"].get("created") or 0, c["name"]))
+        self.save()
+        return {"added": added, "changed": changed, "missing": missing}
+
+    def rematch(self, fid: str) -> dict | None:
+        """The log and time zone the clips suggest now (after clips were added or taken out). Nothing is changed."""
+        rec = self.record(fid)
+        cat = self.catalog()
+        if self.root.is_dir():
+            cat.refresh(None)
+        files = cat.files
+        clips = []
+        for c in rec["clips"]:
+            x = {"name": c["name"], "path": c["path"], "media": c["media"], "srt": c.get("srt")}
+            e = files.get(c.get("srt") or "")
+            if e and e.get("kind") == "srt" and "problem" not in e:
+                x["_srt_start"], x["_track"] = e["info"]["clock_start"], e["info"]["track"]
+            clips.append(x)
+        logs = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "log" and "problem" not in e]
+        lidars = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "lidar" and "problem" not in e]
+        vessels = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "vessel" and "problem" not in e]
+        s = self._suggest(str(PurePosixPath(rec["clips"][0]["path"]).parent) if rec["clips"] else ".", clips, logs, lidars, vessels=vessels)
+        return {k: s[k] for k in ("log", "lidar", "vessel", "tz_h", "created_is_local", "match_note")}
 
     def remove_flight(self, fid: str):
         self.record(fid)
@@ -301,6 +348,7 @@ class Project:
         problems = [{"file": rel, "why": e["problem"]} for rel, e in sorted(files.items()) if "problem" in e and inside(rel)]
         logs = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "log" and "problem" not in e]
         lidars = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "lidar" and "problem" not in e]
+        vessels = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "vessel" and "problem" not in e]
         side = {(str(PurePosixPath(rel).parent), PurePosixPath(rel).stem.lower(), e["kind"]): (rel, e) for rel, e in files.items()
                 if e.get("kind") in ("srt", "lrf") and "problem" not in e}
         groups: dict[str, list] = {}
@@ -317,7 +365,7 @@ class Project:
         flights = []
         for folder, clips in groups.items():
             clips.sort(key=lambda c: (c.get("_srt_start") or c["media"].get("created") or 0, c["name"]))
-            flights.append(self._suggest(folder, clips, logs, lidars))
+            flights.append(self._suggest(folder, clips, logs, lidars, vessels=vessels))
         # a doubtful time zone is tried again with the zone the day's other flights agree on
         days: dict[str, list] = {}
         for f in flights:
@@ -326,7 +374,7 @@ class Project:
         for i, f in enumerate(flights):
             hint = days.get(f["_day"])
             if f["match_note"] and hint:
-                again = self._suggest(f["folder"], groups[f["folder"]], logs, lidars, max(set(hint), key=hint.count))
+                again = self._suggest(f["folder"], groups[f["folder"]], logs, lidars, max(set(hint), key=hint.count), vessels)
                 if again["log"]:
                     flights[i] = again
         ignored = set(self.data.get("ignored", []))
@@ -343,13 +391,14 @@ class Project:
             f["name"] = name
             taken.add(name.casefold())
         flights.sort(key=lambda f: (min((c["media"].get("created") or 0 for c in f["clips"]), default=0), f["folder"]))
-        return {"flights": flights, "logs": [_brief(g) for g in logs], "lidars": [_brief(g) for g in lidars], "problems": problems,
+        return {"flights": flights, "logs": [_brief(g) for g in logs], "lidars": [_brief(g) for g in lidars],
+                "vessels": [_brief(g) for g in vessels], "problems": problems,
                 "platforms": {k: v["name"] for k, v in PLATFORMS.items()}, "sub": sub}
 
-    def _suggest(self, folder: str, clips: list, logs: list, lidars: list, day_zone: float | None = None) -> dict:
+    def _suggest(self, folder: str, clips: list, logs: list, lidars: list, day_zone: float | None = None, vessels: list = ()) -> dict:
         parts = [p for p in PurePosixPath(folder).parts if p != "."]
         out = {"folder": folder, "name": " ".join(parts[-2:]) or self.root.name, "tz_h": 0.0, "created_is_local": False,
-               "log": None, "lidar": None, "platform": None, "match_note": None}
+               "log": None, "lidar": None, "vessel": None, "platform": None, "match_note": None}
         enc = " ".join(c["media"]["encoder"] for c in clips).lower().replace(" ", "")
         srt = any(c["srt"] for c in clips)
         for k, v in PLATFORMS.items():
@@ -369,6 +418,10 @@ class Project:
             z = max(lidars, key=lambda x: _shared(x["start"], x["end"], g["start"], g["end"]), default=None)
             if z and _shared(z["start"], z["end"], g["start"], g["end"]) > 30:
                 out["lidar"] = {"path": z["path"], "importer": z["importer"]}
+            # the vessel's track: the file that covers most of the flight log (its times are UTC already)
+            z = max(vessels, key=lambda x: _shared(x["start"], x["end"], g["start"], g["end"]), default=None)
+            if z and _shared(z["start"], z["end"], g["start"], g["end"]) > 30:
+                out["vessel"] = {"path": z["path"], "importer": z["importer"]}
         else:
             out["match_note"] = "No flight log covers these clips' times. Without one there are no positions."
         for c in clips:       # the SRT's local clock beside the file's UTC creation time gives the camera's time zone
@@ -377,6 +430,9 @@ class Project:
                 if abs(c["_srt_start"] - c["media"]["created"] - h * 3600) < 120 and -12 <= h <= 14:
                     out["tz_h"] = h
                     break
+        odd = _stray(clips)
+        if odd:
+            out["match_note"] = " ".join(x for x in (odd, out["match_note"]) if x)
         c = clips[0] if clips else None          # when the flight starts on the camera's local clock, to show and sort by
         if c:
             made = c["media"].get("created")
@@ -385,7 +441,7 @@ class Project:
         return out
 
     def files_for(self, fid: str) -> dict:
-        """The logs and lidar logs in the data folder, with how far each overlaps this flight's clips."""
+        """The logs, lidar logs and vessel tracks in the data folder, with how far each overlaps this flight's clips."""
         f = self.flight(fid)
         spans = [(v["utc0"], v["utc0"] + c["media"]["duration"]) for c in self.record(fid)["clips"]
                  if (v := f.sync["clips"].get(c["id"])) and v.get("utc0") is not None]
@@ -393,7 +449,7 @@ class Project:
         if self.root.is_dir():
             cat.refresh(None)                    # new or changed logs only; quick when nothing has
         out = {}
-        for kind in ("log", "lidar"):
+        for kind in ("log", "lidar", "vessel"):
             rows = []
             for rel, e in sorted(cat.of(kind).items()):
                 i = e["info"]
@@ -405,6 +461,23 @@ class Project:
                 r.pop("_near")
             out[kind + "s"] = rows
         return out
+
+
+def _stray(clips: list) -> str | None:
+    """A clip hours away from the rest of its folder, such as a video from another day copied into it."""
+    # one clock for all: the files' creation times if every clip has one (an SRT's clock is local time), else the SRTs'
+    key = "created" if all(c["media"].get("created") for c in clips) else "_srt_start"
+    t = sorted(((c["media"].get("created") if key == "created" else c.get("_srt_start")), c["name"]) for c in clips)
+    t = [x for x in t if x[0]]
+    if len(t) < 2:
+        return None
+    mid = t[len(t) // 2][0]
+    far = [(n, abs(x - mid) / 3600) for x, n in t if abs(x - mid) > 6 * 3600]
+    if not far:
+        return None
+    n, hrs = max(far, key=lambda x: x[1])
+    more = f" (and {len(far) - 1} more)" if len(far) > 1 else ""
+    return f"{n}{more} is {hrs:.0f} hours from the other clips: check it belongs to this flight."
 
 
 def _shared(a0, a1, b0, b1):
@@ -486,7 +559,7 @@ def match_log(clips: list, logs: list, day_zone: float | None = None) -> dict | 
         return None
     scored.sort(key=lambda x: x[0], reverse=True)
     best = scored[0]
-    (gps, zone_ok, cover10, cover) = best[0]
+    gps, zone_ok, _, cover = best[0]
     note = []
     if gps < 0:
         note.append("The drone's GPS in the SRT doesn't agree with this log.")
@@ -561,6 +634,24 @@ def list_folder(path: str | None) -> dict:
     dirs.sort(key=lambda d: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", d["name"])])
     return {"path": str(p), "parent": None if p.parent == p else str(p.parent), "dirs": dirs, "places": places,
             "project": (p / "project.json").is_file()}
+
+
+def make_folder(parent: str, name: str) -> str:
+    """A new folder in a folder, for the folder picker; its path."""
+    p = Path(str(parent or "")).expanduser()
+    name = str(name or "").strip()
+    if not p.is_absolute() or not p.is_dir():
+        raise ProjectError(f"{p} isn't a folder.")
+    if not name or name in (".", "..") or re.search(r'[/\\:*?"<>|]', name):
+        raise ProjectError("A folder name can't be empty or have / \\ : * ? \" < > | in it.")
+    q = p / name
+    if q.exists():
+        raise ProjectError(f"There's already a {name} in that folder.")
+    try:
+        q.mkdir()
+    except OSError as e:
+        raise ProjectError(f"{q} couldn't be made: {e.strerror}.") from e
+    return str(q)
 
 
 def list_projects() -> list[dict]:

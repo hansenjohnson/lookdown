@@ -1,4 +1,5 @@
-# What the program needs, with the range of versions it is meant to work with.
+# What the program needs, with the range of versions it is meant to work with. The start files install the exact,
+# tested versions in requirements.lock, made from this file (see docs/DEVELOPERS.md).
 aiohttp>=3.9,<4
 numpy>=1.26,<3
 av>=14,<20          # reads video; its wheels bring FFmpeg, so nothing else has to be installed

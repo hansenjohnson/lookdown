@@ -10,6 +10,7 @@ const start = f => {           // a flight's first moment, local time (roughly, 
 
 /** The Project tab, with a project open. */
 export function projectTab(A) {
+  if (!A.state.project) return [h('h2', {}, 'No project open'), h('p', {}, 'Open one, or create one, in ', h('button', { class: 'link', onclick: () => A.goPage('saved') }, 'Saved'), '.')];
   const p = A.state.project, fl = p.flights;
   const changeRoot = e => busy(e.target, async () => {
     const d = await pickFolder('Where is the data folder (the videos and logs)?', p.data_root || undefined); if (!d) return;
@@ -33,23 +34,27 @@ export function projectTab(A) {
         h('td', {}, h('b', {}, f.name)), h('td', { class: 'mono' }, when(start(f))), h('td', {}, String(f.clips.length)),
         h('td', { title: f.log?.path || '' }, f.log ? f.log.path.split('/').pop() : h('span', { class: 'muted' }, 'none')),
         h('td', {}, f.match_note ? h('span', { class: 'tag fair', title: f.match_note }, 'Check') : '')))))) :
-      h('p', { class: 'muted' }, 'No flights yet. Find flights… looks through the data folder.'),
-    h('h2', { style: 'margin-top:20px' }, 'Projects'),
-    projectsPanel(A)];
+      h('p', { class: 'muted' }, 'No flights yet. Find flights… looks through the data folder.')];
 }
 
-/** The projects on this computer, and a new one. Shown in the Project tab, and on its own when no project is open. */
+/** Project › Saved: every project on this computer, and a new one. */
+export function savedTab(A) {
+  return [h('h2', {}, 'Projects'), h('p', { class: 'muted' }, 'Open a project, or create one: a name and the folder with the videos and logs are all it needs.'), projectsPanel(A)];
+}
+
+/** The projects on this computer (the one open marked), and a new one: Project › Saved. */
 export function projectsPanel(A) {
   const st = A.state, cur = st.project?.folder;
   const name = h('input', { type: 'text', placeholder: 'Right whales 2026', 'aria-label': 'New project name' });
   const data = h('input', { type: 'text', 'aria-label': 'Data folder for the new project', value: st.settings?.last_data_root || '' });
-  const open = (f, b) => busy(b, async () => { A.update(await api('project/open', { folder: f })); A.goPage?.('project'); });
-  const others = st.projects.filter(x => x.folder !== cur);
+  const open = (f, b) => busy(b, async () => { await A.update(await api('project/open', { folder: f })); A.goPage?.('project'); });
+  const all = st.projects;
   return [
-    others.length ? h('table', { class: 'ann projects' }, h('tbody', {}, others.map(x => h('tr', { onclick: e => open(x.folder, e.currentTarget) },
-      h('td', {}, h('b', {}, x.name), x.elsewhere ? h('div', { class: 'muted', style: 'white-space:normal' }, x.folder) : null),
-      h('td', { class: 'muted' }, `${x.flights} flight${x.flights === 1 ? '' : 's'}`), h('td', { class: 'muted' }, day(x.changed)),
-      h('td', { class: 'acts' }, h('button', {}, 'Open')))))) : h('p', { class: 'muted' }, cur ? 'No other projects.' : 'No projects yet.'),
+    all.length ? h('table', { class: 'ann projects' }, h('tbody', {}, all.map(x => { const now = x.folder === cur;
+      return h('tr', { class: now ? 'sel' : null, onclick: e => now ? A.goPage?.('project') : open(x.folder, e.currentTarget) },
+        h('td', {}, h('b', {}, x.name), x.elsewhere ? h('div', { class: 'muted', style: 'white-space:normal' }, x.folder) : null),
+        h('td', { class: 'muted' }, `${x.flights} flight${x.flights === 1 ? '' : 's'}`), h('td', { class: 'muted' }, day(x.changed)),
+        h('td', { class: 'acts' }, now ? h('span', { class: 'muted' }, 'Open now') : h('button', {}, 'Open'))); }))) : h('p', { class: 'muted' }, 'No projects yet.'),
     h('div', { class: 'box' }, h('b', {}, 'New project'),
       h('div', { class: 'field' }, h('span', {}, 'Name'), name, h('span', {}, 'Data folder'),
         h('div', { class: 'pick' }, data, h('button', { onclick: async () => { const p = await pickFolder('Where are the videos and logs?', data.value || undefined).catch(() => null); if (p) data.value = p; } }, 'Browse…'))),

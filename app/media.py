@@ -130,9 +130,10 @@ class FrameSource:
         with self.lock:
             return self._decode(n).reformat(format="rgb24").to_ndarray()
 
-    def jpeg(self, n: int, width: int | None = None, quality: int = 90) -> bytes:
+    def image(self, n: int, width: int | None = None, fmt: str = "jpeg", quality: int = 90) -> bytes:
+        """Frame n as a JPEG (quick, for stepping) or a lossless PNG (for measuring: every pixel as decoded)."""
         n = max(0, min(n, len(self.pts) - 1))
-        key = (n, width, quality)
+        key = (n, width, fmt, quality)
         with self.lock:
             if key in self.cache:
                 self.cache.move_to_end(key)
@@ -148,11 +149,15 @@ class FrameSource:
                 and int(fr.colorspace) in (0, 2) else {}
             img = fr.reformat(width=w, height=h, format="rgb24", **hd).to_image()
             buf = io.BytesIO()
-            img.save(buf, "JPEG", quality=quality, subsampling=0)
-            self.cache[key] = buf.getvalue()
-            while len(self.cache) > 24:
+            if fmt == "png":
+                img.save(buf, "PNG", compress_level=1)          # lossless; light compression, to be quick
+            else:
+                img.save(buf, "JPEG", quality=quality, subsampling=0)
+            self.cache[key] = out = buf.getvalue()
+            # the last few frames, for stepping back and forth: at most 24, and 150 MB (a 4K PNG can be 20 MB)
+            while len(self.cache) > 1 and (len(self.cache) > 24 or sum(map(len, self.cache.values())) > 150e6):
                 self.cache.popitem(last=False)
-            return self.cache[key]
+            return out
 
     def close(self):
         with self.lock:
@@ -201,6 +206,7 @@ def make_proxy(src: Path, dest: Path, progress, stop: threading.Event) -> None:
         with _open(src) as c, av.open(str(tmp), "w", format="mp4", options={"movflags": "faststart"}) as out:
             s = _stream(c)
             s.codec_context.thread_type = "AUTO"
+            s.codec_context.thread_count = max(2, (os.cpu_count() or 4) // 2)       # runs in the background: leave room for stepping
             total = s.frames or 1
             w = min(PROXY_WIDTH, s.codec_context.width)
             h = round(s.codec_context.height * w / s.codec_context.width / 2) * 2
@@ -208,13 +214,15 @@ def make_proxy(src: Path, dest: Path, progress, stop: threading.Event) -> None:
             o.time_base = s.time_base
             o.codec_context.width, o.codec_context.height, o.codec_context.pix_fmt = w, h, "yuv420p"
             o.codec_context.time_base = s.time_base
-            o.codec_context.options = {"preset": "veryfast", "crf": "22", "g": "30", "bf": "0"}
+            # only for playing (paused frames come from the original): made quickly, and light for the browser to decode
+            o.codec_context.options = {"preset": "superfast", "tune": "fastdecode", "crf": "23", "g": "30", "bf": "0",
+                                       "threads": str(max(2, (os.cpu_count() or 4) // 2))}
             first = None
             for i, fr in enumerate(c.decode(s)):
                 if stop.is_set():
                     raise InterruptedError
                 first = fr.pts if first is None else first
-                small = fr.reformat(width=w, height=h, format="yuv420p")
+                small = fr.reformat(width=w, height=h, format="yuv420p", interpolation="FAST_BILINEAR")
                 small.pts, small.time_base = fr.pts - first, s.time_base
                 small.pict_type = 0
                 out.mux(o.encode(small))

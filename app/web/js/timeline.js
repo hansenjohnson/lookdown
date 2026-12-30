@@ -1,7 +1,8 @@
 // The whole flight along UTC. Each feed (clips, each animal's annotations, height, pitch, heading,
 // speed) can be shown or hidden; the ones shown share the height. Click or drag to go there; click an
 // annotation to go to it. Drag across a stretch to zoom to it; scroll to zoom (Shift+scroll moves along);
-// double-click shows the whole flight again. Dragging along the time axis at the top scrubs.
+// double-click shows the whole flight again. Dragging along the time axis at the top scrubs. A clip being marked for
+// export shows as a shaded stretch with a start and an end bar, each dragged to move it.
 import { h, num, fmt, conv, unitOf } from './util.js';
 import { drawGlyph } from './glyphs.js';
 
@@ -23,19 +24,27 @@ export class Timeline {
     this.c = h('canvas', { 'aria-label': 'Flight timeline' }); el.append(this.c);
     this.pick = onpick; this.shown = shown; this.onmark = onmark; this.hover = null; this.now = null; this.clips = []; this.s = null;
     this.marks = { lanes: [], marks: [] }; this.points = []; this.view = null; this.hits = []; this.hoverMark = null; this.scrub = false;
+    this.cut = null; this.oncut = null;       // a clip being marked for export: {a, b} in UTC; oncut(cut) when a bar is dropped
     new ResizeObserver(() => this.draw()).observe(el);
     // Click: go there. Drag across: zoom to that stretch and go to its start. Drag along the time axis: scrub.
     this.c.addEventListener('pointermove', e => {
       this.hover = e.offsetX; this.hoverY = e.offsetY;
       const d = this.down;
+      if (d?.cut) {                 // a clip's start or end bar, dragged
+        const t = this.timeAt(Math.max(L, Math.min(this.w - R, e.offsetX))), c = this.cut;
+        if (d.cut === 'a') c.a = Math.max(this.range[0], Math.min(t, c.b - 0.1)); else c.b = Math.min(this.range[1], Math.max(t, c.a + 0.1));
+        this.pick(c[d.cut]); return this.draw();
+      }
       if (d && !d.axis && Math.abs(e.offsetX - d.x) > 4) d.band = true;
       this.hoverMark = d ? null : this.hit(e.offsetX, e.offsetY);
-      this.c.style.cursor = this.hoverMark ? 'pointer' : e.offsetY < AXIS ? 'col-resize' : 'crosshair';
+      this.c.style.cursor = this.cutBar(e.offsetX) ? 'ew-resize' : this.hoverMark ? 'pointer' : e.offsetY < AXIS ? 'col-resize' : 'crosshair';
       this.draw(); if (d?.axis) this.go(e);
     });
     this.c.addEventListener('pointerleave', () => { if (!this.down) { this.hover = this.hoverMark = null; this.draw(); } });
     this.c.addEventListener('pointerdown', e => {
       if (e.button !== 0 || !this.range) return;
+      const bar = this.cutBar(e.offsetX);
+      if (bar) { this.down = { cut: bar }; this.c.setPointerCapture(e.pointerId); return; }
       const m = this.hit(e.offsetX, e.offsetY);
       if (m) { this.onmark?.(m.it); return; }
       this.down = { x: Math.max(L, Math.min(this.w - R, e.offsetX)), axis: e.offsetY < AXIS, band: false };
@@ -44,6 +53,7 @@ export class Timeline {
     });
     const up = e => {
       const d = this.down; this.down = null; if (!d) return;
+      if (d.cut) { this.oncut?.({ ...this.cut }); return this.draw(); }
       if (d.band) {
         const a = this.timeAt(Math.min(d.x, e.offsetX)), b = this.timeAt(Math.max(d.x, Math.min(this.w - R, e.offsetX)));
         if (b - a > 0.5) { this.setView(a, b); this.pick(Math.max(a, this.range[0])); }
@@ -63,6 +73,15 @@ export class Timeline {
       const k = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0025));
       this.setView(x - (x - a) * k, x + (b - x) * k);
     }, { passive: false });
+  }
+  /** A clip being marked for export ({a, b} in UTC), or null. */
+  setCut(c) { this.cut = c ? { a: c.a, b: c.b } : null; this.draw(); }
+  /** 'a' or 'b' if x is on the clip's start or end bar. */
+  cutBar(x) {
+    if (!this.cut || !this.range || this.down) return null;
+    const [t0, t1] = this.span(), X = t => L + (t - t0) / (t1 - t0) * (this.w - L - R);
+    const da = Math.abs(x - X(this.cut.a)), db = Math.abs(x - X(this.cut.b));
+    return Math.min(da, db) > 6 ? null : da <= db ? 'a' : 'b';
   }
   /** The part of the flight on screen. */
   span() { return this.view || this.range; }
@@ -115,9 +134,12 @@ export class Timeline {
   pointAt(q, t) { let best = null, bd = 1; for (const p of q.pts) { const d = Math.abs(p.u - t); if (d < bd) { bd = d; best = p; } } return best?.v ?? null; }
   /** Every feed there could be, for the show/hide menu. */
   feeds() {
-    return [{ id: 'clips', label: 'Clips' }, ...this.marks.lanes.flatMap(a => a.title ? [{ id: 'animal:' + a.id, label: a.title }] : [{ id: 'animal:' + a.id, label: 'Animal ' + a.label },
-      { id: 'animal-events:' + a.id, label: `Animal ${a.label}: behaviors and measurements` }]),
-      ...PLOTS.map(p => ({ id: p.k, label: label(p), off: p.off })), ...this.points.map(p => ({ id: p.k, label: label(p), off: p.off }))];
+    const lanes = this.marks.lanes.flatMap(a => a.title ? [{ id: 'animal:' + a.id, label: a.feed || a.title, off: a.off, group: a.group || 'Annotations' }]
+      : [{ id: 'animal:' + a.id, label: 'Animal ' + a.label, group: 'Annotations' }, { id: 'animal-events:' + a.id, label: `Animal ${a.label}: behaviors and measurements`, group: 'Annotations' }]);
+    const all = [{ id: 'clips', label: 'Clips', group: 'Video' }, ...lanes, ...PLOTS.map(p => ({ id: p.k, label: label(p), off: p.off, group: 'Flight log' })),
+      ...this.points.map(p => ({ id: p.k, label: label(p), off: p.off, group: p.group || 'Follows' }))];
+    const order = ['Video', 'Annotations', 'Follows', 'Flight log', 'Vessel'];
+    return all.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));        // stable: in order within each group
   }
   value(k, utc) {
     const t = this.s?.utc; if (!t || utc < t[0] || utc > t.at(-1)) return null;
@@ -133,7 +155,7 @@ export class Timeline {
     const [t0, t1] = this.span(), X = t => L + (t - t0) / (t1 - t0) * (w - L - R);
     this.hits = [];
     // an animal's lane has rows for its follows, its track of steps, its behaviors and its measurements; 'animal-events:' hides the last two
-    const lanes = this.marks.lanes.filter(a => this.shown('animal:' + a.id, true) && a.rows.length)
+    const lanes = this.marks.lanes.filter(a => this.shown('animal:' + a.id, !a.off) && a.rows.length)
       .map(a => ({ ...a, rows: this.shown('animal-events:' + a.id, true) ? a.rows : a.rows.filter(r => r.id === 'follow' || r.id === 'track') }));
     const plots = [...(this.s ? PLOTS.filter(p => this.shown(p.k, !p.off) && this.s[p.k]?.some(v => v != null)) : []),
       ...this.points.filter(p => p.pts.length && this.shown(p.k, !p.off))];
@@ -170,14 +192,14 @@ export class Timeline {
         if (i) { g.strokeStyle = '#e1e7ec'; g.beginPath(); g.moveTo(L, y0 + 0.5); g.lineTo(w - R, y0 + 0.5); g.stroke(); }
         g.fillStyle = '#566573'; g.textAlign = 'right'; if (rowH >= 13) g.fillText(row.label, L - 6, mid); g.textAlign = 'left';
         if (row.id === 'follow') {
-          for (const s of row.states || []) {         // each interval's state: a strip along the bottom of the row
+          for (const s of row.states || []) {         // each step's state, filling the row inside the follow's outline
             const x0 = cx(X(s.u0)), x1 = cx(X(s.u1)); if (x1 <= x0) continue;
-            g.fillStyle = s.color; g.fillRect(x0, y0 + rowH - 6, Math.max(1, x1 - x0), 4);
+            g.globalAlpha = 0.8; g.fillStyle = s.color; g.fillRect(x0, y0 + 3, Math.max(1, x1 - x0), rowH - 6); g.globalAlpha = 1;
           }
-          for (const b of row.follows || []) {        // follows: a dashed outline with its label
-            const x0 = cx(X(b.u0)), x1 = cx(b.u1 == null ? X(Math.max(b.u0, this.now ?? b.u0)) + 6 : X(b.u1)); if (x1 <= x0) continue;
+          for (const b of row.follows || []) {        // follows: a dashed outline with its label, over the states
+            const x0 = cx(X(b.u0)), x1 = cx(b.u1 == null ? X(Math.max(b.u0, this.now ?? b.u0, b.last ?? b.u0)) + 6 : X(b.u1)); if (x1 <= x0) continue;     // open: to now or its last step
             g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#0b5f86'; g.strokeRect(x0 + 0.5, y0 + 2.5, x1 - x0 - 1, rowH - 5); g.restore();
-            if (x1 - x0 > 24) { g.fillStyle = '#0b5f86'; g.fillText(b.label, x0 + 4, y0 + (rowH - 6) / 2 + 1); }
+            if (x1 - x0 > 24) { g.save(); g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,.9)'; g.strokeText(b.label, x0 + 4, mid + 1); g.fillStyle = '#0b5f86'; g.fillText(b.label, x0 + 4, mid + 1); g.restore(); }
           }
         }
         let lastX = -Infinity;
@@ -212,13 +234,12 @@ export class Timeline {
       g.textAlign = 'left';
       g.save(); g.beginPath(); g.rect(L, y0, w - L - R, plotH); g.clip();
       if (q.pts) {                // points: a dot each, joined when close in time and in the same group (an animal's bout)
-        let prev = null;
+        let prev = null, dotX = -Infinity;
         q.pts.forEach((p, j) => {
           const x = X(p.u), yy = Y(v[j]);
-          if (prev && prev.group === p.group && p.u - prev.u <= 2.5 && !(q.wrap && Math.abs(p.v - prev.v) > 180)) {
-            g.strokeStyle = p.color; g.globalAlpha = 0.5; g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(x, yy); g.stroke(); g.globalAlpha = 1;
-          }
-          g.fillStyle = p.color; g.beginPath(); g.arc(x, yy, 2.3, 0, 7); g.fill();
+          const joined = prev && prev.group === p.group && p.u - prev.u <= 2.5 && !(q.wrap && Math.abs(p.v - prev.v) > 180);
+          if (joined) { g.strokeStyle = p.color; g.globalAlpha = 0.5; g.beginPath(); g.moveTo(prev.x, prev.y); g.lineTo(x, yy); g.stroke(); g.globalAlpha = 1; }
+          if (!joined || x - dotX >= 6) { g.fillStyle = p.color; g.beginPath(); g.arc(x, yy, 2.3, 0, 7); g.fill(); dotX = x; }      // dense points: a line, with dots apart
           prev = { ...p, x, y: yy };
         });
         g.restore(); y += plotH; return;
@@ -239,10 +260,20 @@ export class Timeline {
       g.fillStyle = 'rgba(11,95,134,.15)'; g.fillRect(Math.min(a, b), AXIS, Math.abs(b - a), H - AXIS);
       g.strokeStyle = 'rgba(11,95,134,.7)'; g.strokeRect(Math.min(a, b) + 0.5, AXIS + 0.5, Math.abs(b - a), H - AXIS - 1);
     }
+    if (this.cut) {                    // the clip being marked: shaded, with a bar and a flag at each end
+      const xa = X(this.cut.a), xb = X(this.cut.b), x0 = Math.max(L, xa), x1 = Math.min(w - R, xb);
+      if (x1 > x0) { g.fillStyle = 'rgba(30,132,73,.12)'; g.fillRect(x0, AXIS, x1 - x0, H - AXIS); }
+      for (const [x, txt, left] of [[xa, 'Start', false], [xb, 'End', true]]) {
+        if (x < L - 1 || x > w - R + 1) continue;
+        g.strokeStyle = '#1e8449'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, AXIS - 2); g.lineTo(x, H); g.stroke(); g.lineWidth = 1;
+        g.font = '600 10px system-ui'; const tw = g.measureText(txt).width + 8, fx = left ? x - tw : x;
+        g.fillStyle = '#1e8449'; g.fillRect(fx, AXIS, tw, 13); g.fillStyle = '#fff'; g.fillText(txt, fx + 4, AXIS + 7); g.font = '11px system-ui';
+      }
+    }
     if (this.now != null && this.now >= t0 && this.now <= t1) { const x = X(this.now); g.strokeStyle = '#b03a2e'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, AXIS - 4); g.lineTo(x, H); g.stroke(); g.lineWidth = 1; }
     if (this.hover != null && this.hover > L && this.hover < w - R) {
       const t = this.timeAt(this.hover), m = this.hoverMark;
-      const val = q => { const a = q.pts ? this.pointAt(q, t) : this.value(q.k, t); return a == null ? '–' : num(q.conv ? conv(q.conv, a) : a, q.n); };
+      const val = q => { const a = q.pts ? this.pointAt(q, t) : this.value(q.k, t); return a == null ? '–' : num(q.conv ? conv(q.conv, a) : a, typeof q.n === 'function' ? q.n() : q.n); };
       const text = m ? `${m.label}   ${fmt.time(m.u0, 2)}${m.u1 ? ` to ${fmt.time(m.u1, 2)}` : ''}   (click to go there)`
         : fmt.time(t, 1) + plots.map(q => '   ' + label(q).split(' (')[0] + ' ' + val(q)).join('');
       g.strokeStyle = 'rgba(23,32,42,.4)'; g.beginPath(); g.moveTo(this.hover, AXIS); g.lineTo(this.hover, H); g.stroke();

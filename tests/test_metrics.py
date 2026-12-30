@@ -1,4 +1,4 @@
-"""Follows, steps, behaviours and the metrics worked out from them."""
+"""Follows, steps, behaviors and the metrics worked out from them."""
 import asyncio
 import csv
 import io
@@ -114,16 +114,9 @@ def test_proposers_plug_in(monkeypatch):
     assert got == [{"method": "still.2", "state": "above", "points": {"blowholes": [5, 6]}, "heading": None, "confidence": 0.5}]
 
 
-def test_old_projects_get_blow_as_a_moment():
-    from app.project import _upgrade
-    d = {"app_version": "0.6.0", "template": {"events": [{"id": "blow", "span": True}, {"id": "surfacing", "span": True}]}}
-    _upgrade(d)
-    assert d["template"]["events"][0]["span"] is False and d["template"]["events"][1]["span"] is True
-
-
 def test_off_track_and_camera_motion_flags():
     rows = [{"follow": "w", "k": k, "position_part": "blowholes", "en": {"blowholes": (float(k), 0.1 * (k % 2))}} for k in range(12)]
-    rows[2]["en"]["blowholes"] = (2.0, 3.0)               # 3 m off the line between its neighbours; the others wobble 0.1 m
+    rows[2]["en"]["blowholes"] = (2.0, 3.0)               # 3 m off the line between its neighbors; the others wobble 0.1 m
     rows[10]["position_part"] = "rostrum"                 # another part: not compared with blowholes
     rows[10]["en"] = {"rostrum": (10.0, 9.0)}
     metrics._off_track(rows)

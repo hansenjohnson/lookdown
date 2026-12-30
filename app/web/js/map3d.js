@@ -1,8 +1,8 @@
 // The map in 3D: the drone's path at its height above a flat sea, the camera's view down to the water, and the
-// whales' steps, behaviours and measurements on the surface. For checking geometry: where the camera was and what it
+// whales' steps, behaviors and measurements on the surface. For checking geometry: where the camera was and what it
 // saw. Distances are better judged on the 2D map. Works with no internet (three.js is in vendor/).
 /* global THREE, topojson */
-import { fmt } from './util.js';
+import { fmt, vesselAt, vesselSegments } from './util.js';
 
 let loading = null;
 /** three.js is only loaded the first time 3D is shown. */
@@ -13,13 +13,13 @@ export function loadThree() {
 }
 
 const C = { bg: 0xe9f1f7, sea: 0xd6e7f3, grid: 0xb3cfe4, land: 0x8a8570, track: 0x6b8fa3, clip: 0x0b5f86, drone: 0xb03a2e,
-  ray: 0xc2571a, foot: 0xc2571a, drop: 0x9fb2c2, cursor: 0xc2571a, start: 0x2e8b57, end: 0x8b2e2e };
+  ray: 0xc2571a, foot: 0xc2571a, drop: 0x9fb2c2, cursor: 0xc2571a, start: 0x2e8b57, end: 0x8b2e2e, vessel: 0x6c3483 };
 const SAMPLES = 12;         // points along each edge of the frame, for the part of the view that reaches the water
 const FAR = 3;              // a ray that misses the water is drawn this many camera heights long
 /** What can be shown, each on its own. */
 export const LAYERS_3D = [['track', 'Flight path'], ['drops', 'Altitude lines'], ['ends', 'Start and end'], ['view', 'Camera view'],
-  ['marks', 'Annotations'], ['grid', 'Grid'], ['coast', 'Coastline']];
-const PX = { mark: 7, arrow: 30, blow: 32, other: 9, drone: 18, cursor: 6, end: 11 };       // sizes on screen, in pixels, at any zoom
+  ['marks', 'Annotations'], ['vessel', 'Vessel'], ['grid', 'Grid'], ['coast', 'Coastline']];
+const PX = { mark: 7, arrow: 30, blow: 32, other: 9, drone: 18, cursor: 6, end: 11, vessel: 26 };       // sizes on screen, in pixels, at any zoom
 
 export class Map3D {
   constructor(el, onpick, onUTC, opts = {}) {
@@ -44,7 +44,7 @@ export class Map3D {
     this.S.add(new THREE.AmbientLight(0xffffff, 0.85));
     const sun = new THREE.DirectionalLight(0xffffff, 0.5); sun.position.set(200, -300, 600); this.S.add(sun);
     this.G = {};
-    for (const k of ['sea', 'grid', 'coast', 'track', 'drops', 'ends', 'marks', 'drone', 'view']) { this.G[k] = new THREE.Group(); this.S.add(this.G[k]); }
+    for (const k of ['sea', 'grid', 'coast', 'track', 'drops', 'ends', 'marks', 'vessel', 'boat', 'drone', 'view']) { this.G[k] = new THREE.Group(); this.S.add(this.G[k]); }
     this.sized = [];       // objects kept the same size on screen: [object, pixels]
     this.pickable = [];
     this.overlay();
@@ -90,7 +90,7 @@ export class Map3D {
     bar.append(this.orientSel, lb);
     el.append(this.tip, this.compass, this.note, this.err, bar, this.lpanel, pad);
   }
-  showLayers() { for (const [k] of LAYERS_3D) this.G[k].visible = this.layers[k]; this.G.sea.visible = true; this.render(); }
+  showLayers() { for (const [k] of LAYERS_3D) this.G[k].visible = this.layers[k]; this.G.sea.visible = true; this.G.boat.visible = this.layers.vessel; this.render(); }
   setOrient(o) { this.orient = o; this.orientSel.value = o; this.applyOrient(); this.onChange({ orient: o }); }
   /** North up or heading up: the turn is held (tilting and zooming still work). OrbitControls measures its azimuth
    *  as atan2(east, -north) of the camera from the target: 0 is looking north from the south; looking along a heading h is −h. */
@@ -172,10 +172,6 @@ export class Map3D {
   line(pts, color, opts = {}) {
     return new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, transparent: opts.opacity != null, opacity: opts.opacity ?? 1 }));
   }
-  tube(pts, color, r) {
-    if (pts.length < 2) return new THREE.Group();
-    return new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'centripetal'), Math.min(2000, pts.length * 2), r, 6, false), new THREE.MeshLambertMaterial({ color }));
-  }
   /** A mark kept `px` pixels across on screen, in group g; geometry is made at unit size. */
   keep(obj, px, g, it, label) {
     g.add(obj); this.sized.push([obj, px]);
@@ -198,7 +194,7 @@ export class Map3D {
     const sea = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ color: C.sea, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }));
     sea.position.set(cx, cy, -0.05); this.G.sea.add(sea); this.sea = sea;
     const step = [10, 20, 50, 100, 200, 500, 1000, 2000].find(x => size / x <= 40) || 5000;
-    this.note.textContent = `Grid squares ${fmt.dist(step, 0)}`;
+    this.note.textContent = `Grid squares ${fmt.far(step)}`;
     const gpts = [], x0 = Math.floor((cx - size / 2) / step) * step, y0 = Math.floor((cy - size / 2) / step) * step;
     for (let x = x0; x <= cx + size / 2; x += step) gpts.push(new THREE.Vector3(x, cy - size / 2, 0), new THREE.Vector3(x, cy + size / 2, 0));
     for (let y = y0; y <= cy + size / 2; y += step) gpts.push(new THREE.Vector3(cx - size / 2, y, 0), new THREE.Vector3(cx + size / 2, y, 0));
@@ -211,6 +207,8 @@ export class Map3D {
     for (const sg of segs) { const l = this.line(sg, C.track); l.userData.track = true; this.G.track.add(l); this.pickable.push(l); }
     this.drops(P);
     this.ends(P);
+    for (const seg of vesselSegments(s.vessel?.track)) this.G.vessel.add(this.line(seg.map(([a, b]) => this.v(a, b, 0.3)), C.vessel));
+    if (this.vesselU != null) this.vesselAt(this.vesselU);
     if (!this.viewed) this.home();
     this.render();
   }
@@ -325,6 +323,19 @@ export class Map3D {
     if (this.mark) this.cursor(this.mark);
     this.render();
   }
+  /** The survey vessel at UTC u: a boat on the sea, turned to its course over ground. */
+  vesselAt(u) {
+    this.vesselU = u; if (!this.o) return;
+    this.clear(this.G.boat);
+    const p = vesselAt(this.s?.vessel?.track, u);
+    if (p && this.layers.vessel !== false) {
+      const sh = new THREE.Shape(); sh.moveTo(0, 0.5); sh.bezierCurveTo(0.2, 0.3, 0.24, 0.1, 0.23, -0.5); sh.lineTo(-0.23, -0.5); sh.bezierCurveTo(-0.24, 0.1, -0.2, 0.3, 0, 0.5);
+      const boat = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: C.vessel, side: THREE.DoubleSide }));
+      boat.rotation.z = -(p.course || 0) * Math.PI / 180; boat.position.copy(this.v(p.lat, p.lon, 0.4));
+      this.keep(boat, PX.vessel, this.G.boat, null, 'Survey vessel');
+    }
+    this.render();
+  }
   /** The camera's view: rays from the drone through the corners of the frame, and the part of the frame that reaches the water. */
   view(pose, p) {
     const { f, cx, cy } = pose.cam, R = pose.rot, W = pose.cam.w || cx * 2, H = pose.cam.h || cy * 2;
@@ -368,7 +379,7 @@ export class Map3D {
     let text = '';
     if (g?.object?.userData.track) text = this.trackLabel(g.point);
     else if (g?.object?.userData.label) text = g.object.userData.label;
-    else if (g?.sea && this.pos) text = `${fmt.dist(Math.hypot(g.sea.x - this.pos.x, g.sea.y - this.pos.y))} from below the drone`;
+    else if (g?.sea && this.pos) text = `${fmt.far(Math.hypot(g.sea.x - this.pos.x, g.sea.y - this.pos.y))} from below the drone`;
     this.tip.hidden = !text; this.tip.textContent = text;
     Object.assign(this.tip.style, { left: `${e.clientX - r.left + 12}px`, top: `${e.clientY - r.top + 12}px` });
     this.R.domElement.style.cursor = g?.object && (g.object.userData.track || g.object.userData.it) ? 'pointer' : '';

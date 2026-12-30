@@ -8,20 +8,22 @@ There are two kinds of work, each in its own tab:
 
 Follows: a stretch of time when the drone has one animal in view, gone through on a regular grid of
 UTC moments (every 1 s by default), one step each. A follow is the observation period: the
-denominator for behaviour rates. At each step, in any order and all optional:
+denominator for behavior rates. At each step, in any order and all optional:
   state       above water, below water or out of view (carried on from the step before)
   points      body parts that can be seen: rostrum tip, blowholes, fluke notch, and "other" points
               with a name of their own (a scar, say) so they can be followed from step to step
   heading     one line down the midline, drawn from the head end: the longest straight stretch visible
-  behaviours  at their own frame (a blow, flukes out…); each belongs to the step whose moment it is nearest
+  behaviors   at their own frame (a blow, flukes out…); each belongs to the step whose moment it is nearest
   note
 Anything not marked was not seen at that step.
 
 Measurements: on any frame, of an animal or of a calibration object.
-  body_condition   the midline from rostrum tip to fluke notch (optionally a smooth curve), landmarks,
-                   widths every few percent of the length, and quality grades (Christiansen et al. 2018)
-  head_length      rostrum tip to blowholes
-  other            any line of two or more points, with a name of its own
+  body_condition   landmarks (rostrum tip, blowholes, eyes, insertion, fluke notch and tips), then the midline: a smooth
+                   curve through the landmarks ticked for it (from above: rostrum tip, blowholes, insertion, fluke notch; from
+                   the side: rostrum tip, insertion) and any points added to fit, widths every few percent of its length
+                   (heights, from the side), and quality grades (Christiansen et al. 2018). Its length runs from the first
+                   ticked landmark to the last, and says so; only a view from above from rostrum tip to fluke notch counts
+                   as body length and body condition
   calibration      a known object (a rod, a vessel's beam…): its two ends
 
 Every record says who made it and where it came from ("source"): "manual" now; later, predictions
@@ -29,13 +31,15 @@ from dead reckoning or a detector ("predicted:<method>"), and whether a person a
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
 
-from .config import write_json
+from .config import read_json, write_json
 
 FORMAT = 2
 STATES = ("above", "below", "out")
@@ -52,19 +56,37 @@ PARTS = [  # the body parts a follow can mark; "other" points carry a name
     {"id": "other", "name": "Other point", "key": "5", "color": "#ff9f40"},
 ]
 LANDMARKS = [  # a body condition measurement's landmarks, in the order they're asked for, with their keys
-    {"id": "blowholes", "name": "Blowholes (forward apex)", "key": "1"},
-    {"id": "eye_l", "name": "Eye callosity, left", "key": "2"},
-    {"id": "eye_r", "name": "Eye callosity, right", "key": "3"},
-    {"id": "peduncle", "name": "Peduncle, narrowest point", "key": "4"},
-    {"id": "fluke_r", "name": "Fluke tip, right", "key": "5"},
-    {"id": "fluke_l", "name": "Fluke tip, left", "key": "6"},
+    {"id": "rostrum", "name": "Rostrum tip", "key": "1"},
+    {"id": "blowholes", "name": "Blowholes (forward apex)", "key": "2"},
+    {"id": "eye_l", "name": "Eye callosity, left", "key": "3"},
+    {"id": "eye_r", "name": "Eye callosity, right", "key": "4"},
+    {"id": "insertion", "name": "Insertion", "key": "5"},
+    {"id": "fluke_notch", "name": "Fluke notch", "key": "6"},
+    {"id": "fluke_l", "name": "Fluke tip, left", "key": "7"},
+    {"id": "fluke_r", "name": "Fluke tip, right", "key": "8"},
 ]
-ORIENTATIONS = [  # which way the animal lies in the picture
-    {"id": "dorsal", "name": "Back (dorsal)"},
-    {"id": "right", "name": "Right side"},
-    {"id": "left", "name": "Left side"},
-    {"id": "ventral", "name": "Belly up (ventral)"},
+# the landmarks a midline can run through, in body order: it runs through those ticked for a measurement, from the first to the last
+MIDLINE_THROUGH = ["rostrum", "blowholes", "insertion", "fluke_notch"]
+ORIENTATIONS = [  # which way the animal lies in the picture; from above, the measures across it are widths, from the side heights
+    {"id": "dorsal", "name": "Back (dorsal)", "view": "top"},
+    {"id": "right", "name": "Right side", "view": "side"},
+    {"id": "left", "name": "Left side", "view": "side"},
+    {"id": "ventral", "name": "Belly up (ventral)", "view": "top"},
 ]
+# the landmarks ticked for the midline unless changed: from the side the fluke notch can't be seen, and the blowholes are on the
+# back, not the body's axis
+MIDLINE_DEFAULT = {"top": ["rostrum", "blowholes", "insertion", "fluke_notch"], "side": ["rostrum", "insertion"]}
+FULL_LENGTH = ("rostrum", "fluke_notch")        # body length: rostrum tip to fluke notch
+
+
+def view_of(orientation) -> str:
+    """top (widths) or side (heights)."""
+    return next((o["view"] for o in ORIENTATIONS if o["id"] == (orientation or "dorsal")), "top")
+
+
+def midline_for(m: dict) -> list:
+    """The landmarks a body condition measurement's midline runs through, in body order: its own choice, else the default for its view."""
+    return m.get("midline") or MIDLINE_DEFAULT[view_of(m.get("orientation"))]
 # which quality grades count for which measures: a poor grade only leaves out what it bears on
 GRADE_USE = {
     "length": ["focus", "straightness", "arch", "pitch", "length"],
@@ -78,7 +100,7 @@ GRADES = [
      "levels": ["Sharp, with the contour of the body clearly visible.", "Blurry, but the contour can still be made out.",
                 "Too blurry to make out the contour."]},
     {"id": "straightness", "letter": "B", "name": "Body straightness",
-     "levels": ["The midline crosses the peduncle closer to its centre than its edges.",
+     "levels": ["The midline crosses the peduncle closer to its center than its edges.",
                 "The midline crosses the peduncle closer to its edges, but not outside it.", "The midline crosses outside the peduncle."]},
     {"id": "roll", "letter": "C", "name": "Body roll",
      "levels": ["The blowhole is in line with the midline.", "The blowhole is slightly off the midline (under 1/3 of the eye width).",
@@ -98,10 +120,9 @@ GRADES = [
 ]
 ANIMAL_MEASURES = [
     {"id": "body_condition", "name": "Body condition", "key": "w", "color": "#4de1ff"},
-    {"id": "head_length", "name": "Head length", "key": "k", "color": "#ffe14d", "note": "Rostrum tip to blowholes."},
-    {"id": "other", "name": "Other measurement", "key": "e", "color": "#ff66e0"},
 ]
-CALIBRATION_COLOR = "#ffffff"
+WIDTH_TEMPLATE = [[5, 10.4], [10, 13.4], [15, 15.4], [20, 17.3], [25, 20.9], [30, 22.1], [35, 22.4], [40, 22.0], [45, 21.6], [50, 21.3],
+                  [55, 20.8], [60, 19.2], [65, 16.6], [70, 13.6], [75, 10.4], [80, 7.0], [85, 3.9], [90, 3.9], [95, 13.6]]
 
 DEFAULT_TEMPLATE = {
     "follow": {
@@ -126,7 +147,9 @@ DEFAULT_TEMPLATE = {
             {"id": "other_object", "name": "Other object", "known_m": None},
         ],
         "width_step_pct": 5,
-        "curve": False,                       # a smooth curve through the midline points, as MorphoMetriX can
+        # where each width starts, as a share of body length (%BL) at a share of its length: southern right whale mothers late in
+        # pregnancy, read off Christiansen et al. (2022), Fig. 5B; 90% is set to 85%'s and 95% to 70%'s, for the flukes
+        "width_template": {"name": "Southern right whale, late pregnant (Christiansen et al. 2022)", "pct_bl": WIDTH_TEMPLATE},
         "volume_method": "circle",            # circular or elliptical frustums (CollatriX)
         "volume_range": [5, 95],              # percent of length
         "hw_ratios": {},                      # height:width at each percent, for the elliptical method
@@ -183,7 +206,7 @@ def _pct(v, what, lo=0.0, hi=100.0):
 
 
 def check_template(t: dict, in_use: dict[str, int]) -> dict:
-    """A cleaned copy of a template, or AnnotationError saying what's wrong. in_use: behaviour or calibration id -> count."""
+    """A cleaned copy of a template, or AnnotationError saying what's wrong. in_use: behavior or calibration id -> count."""
     t = merged(t)
     f, m = t["follow"], t["measure"]
     out = {"follow": {}, "measure": {}}
@@ -223,7 +246,16 @@ def check_template(t: dict, in_use: dict[str, int]) -> dict:
     if abs(100 / step - round(100 / step)) > 1e-6:
         _bad("The width spacing must divide 100 evenly (1, 2, 2.5, 4, 5, 10, 12.5, 20 or 25%).")
     out["measure"]["width_step_pct"] = step
-    out["measure"]["curve"] = bool(m.get("curve"))
+    wt = m.get("width_template") or {}
+    rows = wt.get("pct_bl") if isinstance(wt, dict) else None
+    if not isinstance(rows, list) or not 2 <= len(rows) <= 60:
+        _bad("The width template is a list of widths (% of body length) at places along the body.")
+    clean = {}
+    for r in rows:
+        if not isinstance(r, (list, tuple)) or len(r) != 2:
+            _bad("Each row of the width template is a place (%) and a width (% of body length).")
+        clean[round(_pct(r[0], "A place in the width template", 0.5, 99.5), 3)] = round(_pct(r[1], "A width in the width template", 0.1, 60), 3)
+    out["measure"]["width_template"] = {"name": str(wt.get("name") or "Width template")[:120], "pct_bl": [[k, v] for k, v in sorted(clean.items())]}
     if m.get("volume_method") not in ("circle", "ellipse"):
         _bad("The body volume method is circle or ellipse.")
     if m.get("bai_method") not in ("parabola", "trapezoid"):
@@ -258,18 +290,15 @@ def check_template(t: dict, in_use: dict[str, int]) -> dict:
         _bad("Which grades count for which measures isn't valid.")
     out["measure"]["grade_use"] = {k: [d["id"] for d in GRADES if d["id"] in gu[k]] for k in GRADE_USE}
     gone = [f"{k} ({n})" for k, n in in_use.items() if n and k not in
-            {b["id"] for b in out["follow"]["behaviors"]} | {c["id"] for c in cal} | {"body_condition", "head_length", "other"}]
+            {b["id"] for b in out["follow"]["behaviors"]} | {c["id"] for c in cal} | {"body_condition"}]
     if gone:
         _bad("These are still used by annotations, so they can't be removed: " + ", ".join(gone) + ".")
     return out
 
 
 def merged(t: dict | None) -> dict:
-    """A template with every setting there: the defaults under whatever the project has.
-    A project from before 0.10 (parts, lines and events) gets the defaults."""
+    """A template with every setting there: the defaults under whatever the project has."""
     t = t or {}
-    if "measure" not in t or "parts" in t:
-        t = {}
     d = json.loads(json.dumps(DEFAULT_TEMPLATE))
     out = {"follow": {**d["follow"], **(t.get("follow") or {})}, "measure": {**d["measure"], **(t.get("measure") or {})}}
     # the body parts are the program's own: a project keeps only its colors (and gets any parts added since)
@@ -321,18 +350,10 @@ def _label(v, what="A name", n=40) -> str:
 class Store:
     def __init__(self, folder: Path, fid: str):
         self.path = folder / "annotations" / f"{fid}.json"
+        self.lock = threading.RLock()            # edits hold it, one at a time; frozen() takes a copy under it
         empty = {"format": FORMAT, "flight": fid, "animals": [], "follows": [], "steps": [], "behaviors": [], "measurements": []}
-        try:
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            self.data = empty
-        except (OSError, ValueError) as e:
-            raise AnnotationError(f"The annotations file {self.path.name} can't be read: {e}. It hasn't been changed.") from e
-        if self.data.get("format") == 1:
-            # Before 0.10: a different way of annotating. Kept beside, under another name, and started afresh.
-            old = self.path.with_name(f"{fid}.before-0.10.json")
-            if not old.exists():
-                self.path.replace(old)
+        self.data = read_json(self.path, None, f"The annotations of flight {fid}")
+        if not isinstance(self.data, dict):
             self.data = empty
         if self.data.get("format") != FORMAT:
             raise AnnotationError(f"{self.path.name} is in format {self.data.get('format')}, and this version reads {FORMAT}.")
@@ -340,10 +361,21 @@ class Store:
             self.data.setdefault(k, v if not isinstance(v, list) else [])
 
     def save(self):
+        if self.path is None:
+            raise AnnotationError("A copy taken for reading can't be saved.")
         write_json(self.path, self.data)
 
+    def frozen(self) -> "Store":
+        """A copy of the annotations as they are now, for work done in the background (exports, tables, metrics) while
+        editing goes on: it never sees an edit half made. Taken under the lock that edits hold."""
+        with self.lock:
+            c = Store.__new__(Store)
+            c.__dict__.update(self.__dict__)
+            c.data, c.path, c.lock = copy.deepcopy(self.data), None, threading.RLock()
+        return c
+
     def counts(self) -> dict:
-        """How many records use each behaviour, measurement kind and calibration object."""
+        """How many records use each behavior, measurement kind and calibration object."""
         n = {}
         for x in self.data["behaviors"]:
             n[x["type"]] = n.get(x["type"], 0) + 1
@@ -484,6 +516,9 @@ class Store:
                 new["interval_s"] = _step(v)
             elif k == "note":
                 new["note"] = str(v)[:2000]
+            elif k == "animal":                 # the follow was of another animal: its steps and behaviors go with it
+                self.animal(v)
+                new["animal"] = v
             else:
                 _bad(f"{k} can't be changed.")
         self._order(new)
@@ -539,24 +574,24 @@ class Store:
         self.data["steps"] = [x for x in self.steps if not (x["follow"] == fid and x["k"] == int(k))]
         self.save()
 
-    # -------------------------------------------------------- behaviours
+    # -------------------------------------------------------- behaviors
     def behavior(self, bid):
         x = next((b for b in self.behaviors if b["id"] == bid), None)
         if x is None:
-            _bad("That behaviour isn't there any more.")
+            _bad("That behavior isn't there any more.")
         return x
 
     def add_behavior(self, raw: dict, template: dict, clips: dict, annotator: str) -> dict:
         self.follow(raw.get("follow"))
         d = behavior_def(template, raw.get("type"))
         if not d:
-            _bad("That behaviour isn't in the definitions.")
+            _bad("That behavior isn't in the definitions.")
         x = {"id": raw.get("id") or _id("b"), "follow": raw["follow"], "type": d["id"], **self._moment(raw, clips),
-             "name": _label(raw.get("name"), "A name for this behaviour") if d["id"] == "other" else "",
+             "name": _label(raw.get("name"), "A name for this behavior") if d["id"] == "other" else "",
              "note": str(raw.get("note", ""))[:2000], "source": _source(raw.get("source")),
              "annotator": str(raw.get("annotator") or annotator)[:60], "created": raw.get("created") or time.time()}
         if any(b["id"] == x["id"] for b in self.behaviors):
-            _bad("A behaviour with that id is already there.")
+            _bad("A behavior with that id is already there.")
         self.behaviors.append(x)
         self.save()
         return x
@@ -570,11 +605,11 @@ class Store:
             elif k == "note":
                 new["note"] = str(v)[:2000]
             elif k == "name" and x["type"] == "other":
-                new["name"] = _label(v, "A name for this behaviour")
+                new["name"] = _label(v, "A name for this behavior")
             elif k == "type":
                 d = behavior_def(template, v)
                 if not d:
-                    _bad("That behaviour isn't in the definitions.")
+                    _bad("That behavior isn't in the definitions.")
                 new["type"] = d["id"]
             else:
                 _bad(f"{k} can't be changed.")
@@ -600,15 +635,24 @@ class Store:
     def _measure_fields(self, x: dict, raw: dict, template: dict, c: dict, partial: bool) -> None:
         typ = x["type"]
         if "pts" in raw or not partial:
-            lo, hi = {"body_condition": (2, 200), "head_length": (2, 2), "other": (2, 200)}.get(typ, (2, 2))
-            x["pts"] = self._pts(raw.get("pts"), lo, hi, c)
+            lo, hi = (0, 200) if typ == "body_condition" else (2, 2)     # body condition: landmarks first; calibration: two ends
+            x["pts"] = self._pts(raw.get("pts", [] if typ == "body_condition" else None), lo, hi, c)
         if typ == "body_condition":
             if "landmarks" in raw or not partial:
                 x["landmarks"] = self._named(raw.get("landmarks"), c, {lm["id"] for lm in LANDMARKS})
             if "skipped" in raw or not partial:
                 x["skipped"] = sorted({str(s) for s in (raw.get("skipped") or []) if s in {lm["id"] for lm in LANDMARKS}})
-            if "curve" in raw or not partial:
-                x["curve"] = bool(raw.get("curve", template["measure"]["curve"]))
+            if "midline" in raw or not partial:        # the landmarks it runs through; None: the default for the view
+                v = raw.get("midline")
+                if v is not None:
+                    if not isinstance(v, list) or any(i not in MIDLINE_THROUGH for i in v):
+                        _bad("The midline runs through the rostrum tip, blowholes, insertion and fluke notch, or some of them.")
+                    v = [i for i in MIDLINE_THROUGH if i in v]
+                    if len(v) < 2:
+                        _bad("The midline needs two landmarks at least: where it starts and where it ends.")
+                x["midline"] = v
+            if "background" in raw or not partial:     # points on water only, near the animal: what isn't whale, for training
+                x["background"] = self._pts(raw.get("background") or [], 0, 20, c)
             if "widths" in raw or not partial:
                 x["widths"] = _widths(raw.get("widths"))
             if "grades" in raw or not partial:
@@ -645,8 +689,6 @@ class Store:
         x = {"id": raw.get("id") or _id("m"), "kind": kind, "type": raw["type"], "animal": raw.get("animal") if kind == "animal" else None,
              **self._moment(raw, clips), "name": "", "note": str(raw.get("note", ""))[:2000], "source": _source(raw.get("source")),
              "annotator": str(raw.get("annotator") or annotator)[:60], "created": raw.get("created") or time.time()}
-        if kind == "animal" and raw["type"] == "other":
-            x["name"] = _label(raw.get("name"), "A name for this measurement")
         if any(m["id"] == x["id"] for m in self.measurements):
             _bad("A measurement with that id is already there.")
         self._measure_fields(x, raw, template, clips[x["clip"]], partial=False)
@@ -660,12 +702,10 @@ class Store:
         c = clips[x["clip"]]
         rest = {}
         for k, v in changes.items():
-            if k in ("pts", "landmarks", "skipped", "curve", "widths", "grades", "orientation"):
+            if k in ("pts", "landmarks", "skipped", "widths", "grades", "orientation", "background", "midline"):
                 rest[k] = v
             elif k == "note":
                 new["note"] = str(v)[:2000]
-            elif k == "name" and x["type"] == "other" and x["kind"] == "animal":
-                new["name"] = _label(v, "A name for this measurement")
             elif k == "animal" and x["kind"] == "animal":
                 self.animal(v)
                 new["animal"] = v
@@ -690,7 +730,7 @@ class Store:
 
 def _widths(w) -> dict | None:
     """Widths across the midline: at each station (a share of its length), how far each edge is, in pixels, and whether
-    it was skipped (can't be seen) or found in the picture (auto)."""
+    it was skipped (can't be seen) or has one side copied from the other (mirrored: the side copied onto)."""
     if w in (None, ""):
         return None
     if not isinstance(w, dict) or not isinstance(w.get("stations"), list) or len(w["stations"]) > 99:
@@ -712,7 +752,10 @@ def _widths(w) -> dict | None:
             if not 0 <= v <= 20000:
                 _bad("A width's edge is too far away.")
             return round(v, 2)
-        out.append({"f": round(f, 5), "l": side("l"), "r": side("r"), "skipped": bool(st.get("skipped")), "auto": bool(st.get("auto"))})
+        mir = st.get("mirrored")
+        if mir not in (None, "", "l", "r"):
+            _bad("A mirrored width names the side copied onto: l or r.")
+        out.append({"f": round(f, 5), "l": side("l"), "r": side("r"), "skipped": bool(st.get("skipped")), "mirrored": mir or None})
     return {"step_pct": float(w.get("step_pct") or 5), "stations": sorted(out, key=lambda x: x["f"])}
 
 

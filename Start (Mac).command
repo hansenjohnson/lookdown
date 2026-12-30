@@ -20,8 +20,11 @@ if [ ! -x .venv/bin/python ]; then
   echo "Using $("$PY" -V 2>&1) ($PY)"
   "$PY" -m venv .venv || { echo "Couldn't set up Python. See the messages above."; read -r; exit 1; }
 fi
-if ! cmp -s requirements.txt .venv/requirements.installed; then
-  if .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements.txt; then cp requirements.txt .venv/requirements.installed
+.venv/bin/python -c "$PY_OK" 2>/dev/null || echo "Warning: $NAME was set up with $(.venv/bin/python -V 2>&1), which it isn't tested with. If it misbehaves, delete the .venv folder here and open this file again."
+# the exact, tested package versions (requirements.lock): installed the first time, and again when a new version needs others
+if ! cmp -s requirements.lock .venv/requirements.installed; then
+  echo "Installing the Python packages this version needs..."
+  if .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements.lock; then cp requirements.lock .venv/requirements.installed
   else echo "Couldn't install the Python packages. Check the internet connection and open this file again."
     [ -f .venv/requirements.installed ] || { read -r; exit 1; }; fi
 fi
