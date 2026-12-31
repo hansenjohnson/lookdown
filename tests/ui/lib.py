@@ -175,6 +175,14 @@ class Page:
         await self.pg.mouse.up()
         await self.wait(ms)
 
+    async def describe(self, category="Showcase"):
+        """After the Export tab's Export current frame… or Export clip…: in Annotate › Markup, choose the markup's category
+        and press Save markup and frame… (or clip…)."""
+        await self.pg.wait_for_selector("#markup-describe")
+        await self.pg.click(f'#markup-describe button.chipbtn:has-text("{category}")')
+        await self.wait(200)
+        await self.pg.click('#markup-describe button:has-text("Save markup and")')
+
     async def choose(self, folder):
         """Answer the page's own folder picker with a folder."""
         box = 'dialog [aria-label="Folder path"]'

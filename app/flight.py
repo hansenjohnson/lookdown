@@ -99,6 +99,13 @@ class Flight:
             return None
 
     # ------------------------------------------------------------ clocks
+    @property
+    def local_h(self) -> float:
+        """The local time zone shown (where the survey was): its own setting, else the zone the camera's clock was set to.
+        Only for showing times; the camera's zone (tz_h) is what turns its clock into UTC."""
+        v = self.rec.get("local_tz_h")
+        return float(self.rec["tz_h"] if v is None else v)
+
     def camera_start(self, clip: dict) -> tuple[float | None, str | None]:
         """Media time 0 by the camera's clock, taken as UTC with the flight's time zone."""
         tz = self.rec["tz_h"] * 3600
@@ -269,8 +276,14 @@ class Flight:
         return geo.Camera.from_lens(clip["media"]["width"], clip["media"]["height"], p["focal_mm"], p["sensor_width_mm"],
                                     p["used_width"], p.get("dist", ()))
 
-    def pose(self, clip: dict, media_s: float) -> dict:
-        """Everything known about one moment of a clip. `position` is False outside the flight log."""
+    def attitude(self) -> tuple[float, float]:
+        """The correction to the log's camera pitch and roll, from Fit to horizon (Setup › Camera), in degrees."""
+        a = self.rec.get("attitude") or {}
+        return float(a.get("pitch_deg") or 0), float(a.get("roll_deg") or 0)
+
+    def pose(self, clip: dict, media_s: float, raw: bool = False) -> dict:
+        """Everything known about one moment of a clip. `position` is False outside the flight log. raw: the log's pitch and
+        roll as they are, without Fit to horizon's correction."""
         utc0 = self.sync["clips"][clip["id"]]["utc0"]
         out = {"media_s": media_s, "utc": None if utc0 is None else utc0 + media_s, "position": False}
         if utc0 is None or not self.log:
@@ -285,6 +298,9 @@ class Flight:
         corr, _ = self.heading_correction()
         heading = float((interp_angle(q, L["t"], L["heading"]) + corr) % 360)
         pitch, roll = (float(np.interp(q, L["t"], L[k])) for k in ("pitch", "roll"))
+        if not raw:
+            dp, dr = self.attitude()
+            pitch, roll = pitch + dp, roll + dr
         lat, lon = float(np.interp(q, L["t"], L["lat"])), float(np.interp(q, L["t"], L["lon"]))
         h = float(self.height_at(q))
         cam, rot = self.camera(clip), geo.rotation(heading, pitch, roll)
@@ -362,11 +378,12 @@ class Flight:
         k = slice(None, None, max(1, int(round(L["meta"]["rate_hz"] / hz))))
         t = L["t"][k]
         corr, _ = self.heading_correction()
+        dp, dr = self.attitude()
 
         def r(a, n):
             return [None if not math.isfinite(x) else round(float(x), n) for x in a]
         out = {"utc": r(t + self.log_offset, 2), "lat": r(L["lat"][k], 7), "lon": r(L["lon"][k], 7), "height": r(self.height_at(t), 2),
-               "heading": r((L["heading"][k] + corr) % 360, 1), "pitch": r(L["pitch"][k], 1), "roll": r(L["roll"][k], 1), "speed": r(L["speed"][k], 2),
+               "heading": r((L["heading"][k] + corr) % 360, 1), "pitch": r(L["pitch"][k] + dp, 1), "roll": r(L["roll"][k] + dr, 1), "speed": r(L["speed"][k], 2),
                "baro": r(L["height"][k] + self.launch_m, 2)}
         if "battery" in L and np.isfinite(L["battery"]).any():          # the battery's charge, in percent, when the log has it
             out["battery"] = r(L["battery"][k], 0)

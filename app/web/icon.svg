@@ -1,5 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
 <g transform="translate(0 0) scale(1)"><clipPath id="t"><rect width="512" height="512" rx="114"/></clipPath>
-<g clip-path="url(#t)"><rect width="512" height="512" fill="#0E7186"/><path d="M0 424 H512 V512 H0 Z" fill="#0A3A52"/>
-<g transform="translate(219 244) scale(1.1)"><path d="M150 0 C190 -20 222 -60 238 -108 C240 -62 228 -30 216 2 C228 34 238 66 234 110 C220 64 190 22 150 0 Z M-30 -106 C44 -106 104 -114 160 -150 C146 -100 116 -66 66 -48 Z" fill="#6FD0CF"/><path d="M-172 60 C-158 20 -150 -40 -122 -84 C-104 -112 -66 -122 -30 -112 C50 -92 104 -36 172 -11 V13 C104 42 40 108 -50 112 C-92 112 -120 102 -134 82 C-152 78 -168 72 -172 60 Z" fill="#D3F5EE"/><circle cx="-72" cy="-22" r="70" fill="#FFFFFF"/><circle cx="-72" cy="0" r="46" fill="#0A3A52"/></g></g></g>
+<g clip-path="url(#t)"><rect width="512" height="512" fill="#CBE7EA"/>
+<path d="M0 424 H512 V512 H0 Z" fill="#0F4A63"/>
+<g transform="translate(219 244) scale(1.1)">
+<path d="M150 0 C190 -20 222 -60 238 -108 C240 -62 228 -30 216 2 C228 34 238 66 234 110 C220 64 190 22 150 0 Z M-30 -106 C44 -106 104 -114 160 -150 C146 -100 116 -66 66 -48 Z" fill="#125D68"/>
+<path d="M-172 60 C-158 20 -150 -40 -122 -84 C-104 -112 -66 -122 -30 -112 C50 -92 104 -36 172 -11 V13 C104 42 40 108 -50 112 C-92 112 -120 102 -134 82 C-152 78 -168 72 -172 60 Z" fill="#1F7F88"/>
+<circle cx="-68" cy="-20" r="66" fill="#FFFFFF"/>
+<circle cx="-68" cy="3" r="41" fill="#0A2A3C"/>
+</g></g></g>
 </svg>

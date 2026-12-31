@@ -1,29 +1,32 @@
 // Puts the page together and keeps its parts, and the program's other windows, in step.
-import { $, h, api, open as want, busy, toast, clock, day, num, zone, toSurface, MOD, MAC, fmt, setUnits } from './util.js';
+import { $, h, api, open as want, busy, toast, clock, day, num, zone, toSurface, MOD, MAC, fmt, setUnits, info } from './util.js';
 import { Viewer } from './viewer.js';
 import { Timeline } from './timeline.js';
 import { MapView } from './mapview.js';
 import { Map3D, loadThree } from './map3d.js';
 import { logPose } from './util.js';
 import { projectTab, savedTab } from './project.js';
-import { flightTab, syncTab, cameraTab, generalTab, shortcutsTab, aboutTab, exportTab } from './side.js';
+import { flightTab, reviewTab, syncTab, cameraTab, generalTab, shortcutsTab, aboutTab, exportTab } from './side.js';
 import { Annotate, LAYERS, DEFAULT_LAYERS } from './annotate.js';
 import { Layout, PANES, DEFAULT_UI, geom } from './layout.js';
 import { setCut, clipKey } from './clipexport.js';
 import { vesselFeeds } from './vesselview.js';
 import { guideTab } from './guide.js';
+import { statusMenu, readiness, statusTag, liveStatus } from './status.js';
+import { summaryTab } from './projectmetrics.js';
+import { teamTab } from './team.js';
 
 // The Tools pane's tabs. Setup and Settings have tabs of their own; each page has a name of its own (A.page).
 const TABS = {
-  project: { name: 'Project', pages: { project: ['Current', projectTab], saved: ['Saved', savedTab] } },
-  setup: { name: 'Setup', pages: { flight: ['Flight', flightTab], sync: ['Sync', syncTab], camera: ['Camera', cameraTab] } },
-  annotate: { name: 'Annotate', pages: { follow: ['Follow', A => A.ann.fol.tab()], measure: ['Body Condition', A => A.ann.meas.tab()], calibration: ['Calibration', A => A.ann.meas.calTab()] } },
-  metrics: { name: 'Metrics', pages: { metrics: ['Metrics', A => A.ann.metricsTab()] } },
+  project: { name: 'Project', pages: { project: ['Current', projectTab], team: ['Team', teamTab], saved: ['Saved', savedTab], summary: ['Summary', summaryTab] } },
+  setup: { name: 'Setup', pages: { flight: ['Flight', flightTab], sync: ['Sync', syncTab], camera: ['Camera', cameraTab], review: ['Review', reviewTab] } },
+  annotate: { name: 'Annotate', pages: { follow: ['Follow', A => A.ann.fol.tab()], measure: ['Body Condition', A => A.ann.meas.tab()], markup: ['Markup', A => A.ann.mk.tab()] } },
+  metrics: { name: 'Metrics', pages: { metrics: ['This flight', A => A.ann.metricsTab()] } },
   export: { name: 'Export', pages: { export: ['Export', exportTab] } },
-  settings: { name: 'Settings', pages: { general: ['General', generalTab], shortcuts: ['Shortcuts', shortcutsTab], definitions: ['Annotations', A => A.ann.definitionsTab()], guide: ['Guide', guideTab], about: ['About', aboutTab] } },
+  settings: { name: 'Settings', pages: { general: ['General', generalTab], picture: ['Picture', pictureTab], shortcuts: ['Shortcuts', shortcutsTab], definitions: ['Annotations', A => A.ann.definitionsTab()], guide: ['Guide', guideTab], about: ['About', aboutTab] } },
 };
 const PAGE_TAB = Object.fromEntries(Object.entries(TABS).flatMap(([t, x]) => Object.keys(x.pages).map(p => [p, t])));
-const NEED_FLIGHT = new Set(['flight', 'sync', 'camera', 'follow', 'measure', 'calibration', 'metrics', 'export']);
+const NEED_FLIGHT = new Set(['flight', 'sync', 'camera', 'review', 'follow', 'measure', 'markup', 'metrics', 'export']);
 const only = new URLSearchParams(location.search).get('panel');
 const A = window.__app = { fid: null, cid: null, cursor: null, series: null, only: only in PANES ? only : null, ui: structuredClone(DEFAULT_UI) };
 // the program's state; with it come notices about files that had to be recovered, each shown once until dismissed
@@ -73,7 +76,7 @@ A.saveUI = () => {
 const SHARED = ['feeds', 'trail_s', 'step_s', 'map_base', 'readout', 'follow', 'autofit', 'units'];
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]));
 function uiChanged() {
-  setUnits(A.ui.units, A.flight?.tz_h);
+  setUnits(A.ui.units, A.flight?.local_h);
   if (A.ann) { A.ann.renderTable(); A.annChanged?.(); if (A.page === 'metrics') A.ann.renderMetrics(); }
   if (A.viewer?.clip) onTime(A.viewer);
   A.map?.base(A.ui.map_base); followShown(); A.timeline?.draw(); A.viewer?.draw(); readoutShown();
@@ -129,10 +132,10 @@ function workspace() {
     view: {
       header: [h('span', { class: 'ph-title' }, 'Video'), h('span', { class: 'ph-sub', id: 'view-sub' }), h('span', { class: 'grow' }),
         h('span', { class: 'seg', id: 'view-switch', role: 'group', 'aria-label': 'Which video', hidden: true },
-          ctl('RGB', 'Show the wide (color) video', () => A.setView('wide'), { class: 'pb text', 'data-view': 'wide' }),
-          ctl('Thermal', 'Show the thermal video filmed with it', () => A.setView('thermal'), { class: 'pb text', 'data-view': 'thermal' })),
+          ctl('RGB', 'Show the wide (color) video (T switches)', () => A.setView('wide'), { class: 'pb text', 'data-view': 'wide' }),
+          ctl('Thermal', 'Show the thermal video filmed with it (T switches)', () => A.setView('thermal'), { class: 'pb text', 'data-view': 'thermal' })),
         ctl('Layers ▾', 'Choose what shows on the video, paused and playing (L shows or hides them all)', e => layersMenu(e.currentTarget), { class: 'pb text', id: 'layers-btn' }),
-        ctl('Picture ▾', 'Brightness, contrast, color and sharpness of the picture, to help see edges', e => pictureMenu(e.currentTarget), { class: 'pb text', id: 'picture-btn' }),
+        ctl('Picture adjusted', 'The picture’s brightness, contrast, color or sharpness are changed (on screen only): Settings › Picture', () => A.goPage('picture'), { class: 'pb text on', id: 'picture-btn', hidden: true }),
         ctl('⤢ Fit panes', 'Resize the panes so the video fills its pane, with no black margins', () => A.layout.fitVideo(), { class: 'pb text' })],
       body: h('div', { class: 'pane-body col-body' }, h('div', { id: 'stage' }),
         h('div', { id: 'controls' },
@@ -153,6 +156,7 @@ function workspace() {
     },
     side: { header: [h('div', { class: 'tabs', role: 'tablist', id: 'side-tabs' })], body: h('div', { id: 'side-body', role: 'tabpanel' }) },
     map: { header: [h('span', { class: 'ph-title' }, 'Map'), h('span', { class: 'grow' }),
+      ctl('Zoom to survey', 'Zoom out to the whole flight (and stop following the drone)', () => { if (A.ui.follow) { A.ui.follow = false; followShown(); A.saveUI(); } if (A.ui.map3d && A.map.d3) A.map.d3.home(); else A.map.survey(); }, { class: 'pb text', id: 'survey-btn' }),
       ctl('3D', 'Show the flight in 3D: the drone at its height, and what the camera sees on the water. Judge distances on the flat map.', () => { A.ui.map3d = !A.ui.map3d; map3dShown(); A.saveUI(); }, { class: 'pb text toggle', id: 'map3d-btn', 'aria-pressed': 'false' }),
       ctl('Follow drone', 'Keep the drone in the middle of the map', () => { A.ui.follow = !A.ui.follow; followShown(); A.saveUI(); }, { class: 'pb text toggle', id: 'follow-btn', 'aria-pressed': 'false' })],
       body: h('div', { class: 'pane-body' }, h('div', { id: 'map' }), h('div', { id: 'map3d', hidden: true })) },
@@ -166,7 +170,7 @@ function workspace() {
   followShown(); map3dShown();
   A.ann = new Annotate(A);
   readoutShown(); A.layout.stageWatch = null; A.layout.watchStage();
-  A.viewer.setPicture(A.ui.picture || {}); $('#picture-btn')?.classList.toggle('on', A.viewer.adjusted); layersShown();
+  A.viewer.setPicture(A.ui.picture || {}); pictureShown(); layersShown();
   if (A.only) { document.title = `${PANES[A.only].title} – ${A.state.project.name}`; A.sync.send('here', { panel: A.only }); A.sync.send('hello'); }
   else A.sync.send('who');
 }
@@ -246,17 +250,19 @@ function layersMenu(btn) {
 }
 const PICTURE = [['brightness', 'Brightness', 50, 200, 1, 100, '%'], ['contrast', 'Contrast', 50, 300, 1, 100, '%'], ['saturate', 'Saturation', 0, 300, 1, 100, '%'],
   ['hue', 'Hue', -180, 180, 1, 0, '°'], ['gamma', 'Midtones (gamma)', 0.4, 2.5, 0.05, 1, ''], ['sharpen', 'Sharpen', 0, 3, 0.1, 0, '']];
-function pictureMenu(btn) {
-  popMenu(btn, 'picture-menu', menu => {
-    const P = A.ui.picture ||= {}, out = {};
-    const apply = () => { A.viewer.setPicture(P); A.saveUI(); $('#picture-btn')?.classList.toggle('on', A.viewer.adjusted); };
-    menu.append(h('p', {}, h('b', {}, 'Picture'), h('span', { class: 'muted' }, ' (on screen only: measurements use the original. Midtones and sharpening show on paused frames, not while playing.)')),
-      h('table', { class: 'layers' }, PICTURE.map(([k, n, lo, hi, step, dft, unit]) => { const v = P[k] ?? dft; out[k] = h('span', { class: 'mono' }, `${v}${unit}`);
-        return h('tr', {}, h('td', {}, n), h('td', {}, h('input', { type: 'range', min: lo, max: hi, step, value: v, 'aria-label': n,
-          oninput: e => { P[k] = +e.target.value; out[k].textContent = `${P[k]}${unit}`; apply(); } })), h('td', {}, out[k])); })),
-      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: !!P.invert, onchange: e => { P.invert = e.target.checked; apply(); } }), 'Invert'),
-      h('div', { class: 'row' }, h('button', { onclick: () => { A.ui.picture = {}; A.viewer.setPicture({}); A.saveUI(); menu.remove(); pictureMenu(btn); $('#picture-btn')?.classList.remove('on'); } }, 'Reset')));
-  });
+/** The video's header says when the picture is adjusted (a click goes to Settings › Picture). */
+function pictureShown() { const b = $('#picture-btn'); if (b) b.hidden = !A.viewer?.adjusted; }
+/** Settings › Picture: brightness, contrast, color and sharpness of the picture on screen, to help see edges. */
+function pictureTab() {
+  const P = A.ui.picture ||= {}, out = {};
+  const apply = () => { A.viewer.setPicture(P); A.saveUI(); pictureShown(); };
+  return [h('h2', {}, 'Picture', info('On screen only: measurements always use the original. Saved frames and clips show these adjustments. Midtones and sharpening show on paused frames, not while playing. Kept on this computer.')),
+    h('table', { class: 'layers picture' }, PICTURE.map(([k, n, lo, hi, step, dft, unit]) => { const v = P[k] ?? dft; out[k] = h('span', { class: 'mono' }, `${v}${unit}`);
+      return h('tr', {}, h('td', {}, n), h('td', { style: 'width:60%' }, h('input', { type: 'range', min: lo, max: hi, step, value: v, 'aria-label': n, style: 'width:100%',
+        oninput: e => { P[k] = +e.target.value; out[k].textContent = `${P[k]}${unit}`; apply(); }, ondblclick: e => { P[k] = dft; e.target.value = dft; out[k].textContent = `${dft}${unit}`; apply(); } })), h('td', {}, out[k])); })),
+    h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: !!P.invert, onchange: e => { P.invert = e.target.checked; apply(); } }), 'Invert'),
+    h('div', { class: 'row' }, h('button', { onclick: () => { A.ui.picture = {}; A.viewer.setPicture({}); A.saveUI(); pictureShown(); A.side(); } }, 'Reset'),
+      h('span', { class: 'muted' }, 'Double-click a slider to reset just that one.'))];
 }
 function feedsMenu(btn) {
   const old = $('#feeds-menu'); if (old) return old.remove();
@@ -294,18 +300,60 @@ function bar() {
   if (!A.only) document.title = `${p.name} – ${A.state.app.name}`;
   // the project and the flight open (flights are chosen in Project › Current, clips on the timeline or in Setup › Flight)
   $('#bar').replaceChildren(...[h('b', {}, p.name),
-    A.flight ? h('button', { class: 'link barflight', title: 'Choose another flight in Project › Current', onclick: () => A.goPage('project') }, A.flight.name)
+    A.flight ? h('button', { class: 'link barflight', title: 'Choose another flight in Project › Current', onclick: () => A.goPage('project') }, A.flight.name) : null,
+    A.flight?.round > 1 ? h('span', { class: 'muted', title: 'In a team, each round of a flight has annotations of its own' }, `round ${A.flight.round}`) : null,
+    A.flight ? readyTag(A.flight) : null,
+    A.flight?.viewing ? statusTag(A.flight.status) : null,
+    A.flight && p.team?.role === 'lead' ? viewAs(A) : null,
+    A.flight?.viewing ? null : A.flight ? statusMenu(A)
       : p.flights.length ? h('button', { class: 'link barflight', onclick: () => A.goPage('project') }, 'Choose a flight in Project › Current') : null,
-    h('div', { id: 'dock' }), h('span', { class: 'grow' }),
+    h('div', { id: 'dock' }), h('span', { class: 'grow' }), teamNote(p),
     p.root_missing && h('button', { class: 'danger', onclick: () => A.goPage('project') }, p.data_root ? 'Data folder is missing…' : 'Choose the data folder…'), appName()].filter(Boolean));
   A.layout.dock();
   const sub = $('#view-sub'); if (sub) sub.textContent = A.clip ? `${A.flight.name} · ${A.vclip.name}` : '';
   viewSwitch();
 }
+/** The lead's choice of whose annotations of this flight to see: their own, or an analyst's as copied to the team folder
+ *  (read only). Shown when an analyst has copied the flight. */
+const copiesAsked = {};
+function viewAs(A) {
+  const f = A.flight, sel = h('select', { id: 'view-as', class: 'status-menu' + (f.viewing ? ' viewing' : ''), 'aria-label': 'Whose annotations of this flight', hidden: true,
+    title: 'Whose annotations of this flight to show: yours, or an analyst’s as last copied to the team folder (read only)',
+    onchange: e => busy(e.target, async () => { A.update(await api('team/view', { flight: f.id, assignment: e.target.value || null })); }) });
+  (copiesAsked[f.id] ||= api(`team/view?flight=${encodeURIComponent(f.id)}`).finally(() => setTimeout(() => delete copiesAsked[f.id], 15000))).then(r => {
+    if (!r.copies.length) return;
+    sel.replaceChildren(h('option', { value: '' }, 'Your annotations'), ...r.copies.map(c => h('option', { value: c.assignment, selected: c.assignment === f.viewing?.assignment },
+      `${c.analyst}${c.round > 1 ? `, round ${c.round}` : ''} (${c.status.name.toLowerCase()})`)));
+    sel.hidden = false;
+  }).catch(() => {});
+  return sel;
+}
+/** A small padlock: what a team's analyst sees on what only the lead sets up. */
+function lockIcon() {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('width', '12'); s.setAttribute('height', '12'); s.setAttribute('class', 'lock'); s.setAttribute('aria-label', 'locked');
+  s.innerHTML = '<rect x="3" y="7" width="10" height="8" rx="1.5" fill="currentColor"/><path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.8"/>';
+  return s;
+}
+/** Whether the flight's setup has been reviewed (Setup › Review), beside its name: ready to analyze, or not yet. */
+function readyTag(f) {
+  const r = readiness(f);
+  return h('button', { class: 'readytag ' + r.cls, title: r.title, onclick: () => A.goPage('review') }, (r.cls === 'good' ? '✓ ' : r.cls === 'fair' ? '! ' : '') + r.text);
+}
+/** In a team, an analyst sees when their work was last copied to the team folder (Project › Team has more). */
+function teamNote(p) {
+  const T = p.team; if (T?.role !== 'analyst') return null;
+  const s = T.sync || {}, bad = s.last_error || s.conflicts?.length || T.too_old;
+  const t = s.last_sync ? new Date(s.last_sync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  return h('button', { class: 'link syncnote' + (bad ? ' bad' : ''), title: s.last_error || (s.conflicts?.length ? 'Changed on two computers: choose which to keep' : 'Your annotations are copied to the team folder now and then'),
+    onclick: () => A.goPage('team') }, T.too_old ? `Team: update to ${T.too_old}` : s.conflicts?.length ? 'Team: choose a copy' : s.last_error ? 'Team: not copied' : t ? `Team: copied ${t}` : 'Team: not copied yet');
+}
 function side() {
-  setUnits(A.ui.units, A.flight?.tz_h);
+  setUnits(A.ui.units, A.flight?.local_h);
   const tab = A.tab, page = A.page, pages = TABS[tab].pages;
-  $('#side-tabs').replaceChildren(...Object.entries(TABS).map(([k, x]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { A.ui.tab = k; A.saveUI(); side(); } }, x.name)));
+  const analyst = A.state.project?.team?.role === 'analyst';
+  $('#side-tabs').replaceChildren(...Object.entries(TABS).map(([k, x]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { A.ui.tab = k; A.saveUI(); side(); },
+    title: analyst && k === 'setup' ? 'Set up by the team’s lead: locked' : null }, x.name, analyst && k === 'setup' ? lockIcon() : null)));
   const body = $('#side-body'), keep = body.scrollTop, same = body.dataset.page === page;
   // inner scrolling boxes (data-keep) stay where they were when the page is drawn again
   const inner = same ? Object.fromEntries([...body.querySelectorAll('[data-keep]')].map(el => [el.dataset.keep, el.scrollTop])) : {};
@@ -313,13 +361,24 @@ function side() {
     Object.entries(pages).map(([k, [n]]) => h('button', { role: 'tab', 'aria-selected': String(k === page), onclick: () => A.goPage(k) }, n))) : null;
   const content = A.flight || !NEED_FLIGHT.has(page) ? [pages[page][1](A)].flat(4).filter(Boolean)
     : [h('p', {}, A.state.project ? 'Open the Project tab and press Find flights… to look through the data folder.' : 'Open or create a project in the Project tab.')];
+  // a flight marked complete (or nothing to annotate) can't be changed: said where its annotations are
+  const st = A.flight?.status?.state, marked = tab === 'annotate' && !A.flight?.viewing && (st === 'complete' || st === 'nothing')
+    ? h('p', { class: 'note' }, `This flight is marked ${st === 'complete' ? 'complete' : 'nothing to annotate'}. To change its annotations, reopen it (its status, at the top).`) : null;
+  // in a team, setup and the annotation definitions are the lead's
+  if (page !== 'camera') A.horizonPick = null;          // marking the horizon is only on Setup › Camera
+  const locked = analyst && (tab === 'setup' || page === 'definitions');
+  const V = A.flight?.viewing, viewNote = V && (tab === 'annotate' || page === 'metrics' || page === 'camera')
+    ? h('p', { class: 'note' }, `Showing ${V.analyst}’s annotations${V.round > 1 ? ` (round ${V.round})` : ''}, as copied to the team folder${V.synced_at ? ` (${V.synced_at.replace('T', ' ').replace('Z', ' UTC')})` : ''}: read only. Choose Your annotations at the top to change your own.`) : null;
+  const lead = locked ? h('p', { class: 'note locknote' }, lockIcon(), ' Set up by the team’s lead: shown as published, and locked.',
+    page === 'camera' ? ' You can still measure calibration objects (Calibration, below).' : '') : null;
   body.dataset.page = page;
-  body.replaceChildren(...[sub, ...content].filter(Boolean));
+  body.replaceChildren(...[sub, marked, lead, viewNote, ...content].filter(Boolean));
+  if (locked) for (const el of body.querySelectorAll('input, select, textarea')) if (!el.closest('.unlocked')) el.disabled = true;
   body.scrollTop = same ? keep : 0;
   for (const el of body.querySelectorAll('[data-keep]')) if (el.dataset.keep in inner) el.scrollTop = inner[el.dataset.keep];
   if (A.viewer) {
-    A.viewer.tool = page === 'measure' || page === 'calibration' || (page === 'follow' && !!A.ann?.fol.active);
-    A.viewer.lossless = A.ui.lossless_measure !== false && (page === 'measure' || page === 'calibration');
+    A.viewer.tool = page === 'measure' || page === 'camera' || page === 'markup' || (page === 'follow' && !!A.ann?.fol.active);
+    A.viewer.lossless = A.ui.lossless_measure !== false && (page === 'measure' || page === 'camera');
   }
 }
 A.side = side;
@@ -328,6 +387,7 @@ A.uiChanged = () => uiChanged();
 A.goPage = page => { const t = PAGE_TAB[page]; A.ui.tab = t; (A.ui.pages ||= {})[t] = page; A.saveUI(); side(); };
 A.goUTC = utc => goUTC(utc);
 A.openFlight = id => openFlight(id);
+A.openFlightAt = (id, cid, t) => openFlight(id, { cid, t });
 /** A state from a background check (a job's progress) that still has the project and flight open here: it can simply be
  *  taken. Anything else (the program restarted, or the project was closed or changed in another window) goes through
  *  A.update, which redraws for it. */
@@ -387,7 +447,7 @@ async function loadSeries(fit) {
   const id = A.fid; let s = null;
   if (id) try { s = await api(`flight/${id}/series`); } catch (e) { toast(e.message, true); }
   if (id !== A.fid) return;
-  A.series = s; A.timeline.set(s, spans(), A.flight?.tz_h);
+  A.series = s; A.timeline.set(s, spans(), A.flight?.local_h);
   A.timeline.setMarks(A.ann.events()); A.timeline.setPoints([...A.ann.fol.feeds(), ...vesselFeeds(A)]);      // the vessel's lane and feeds come with the series
   const view = fit || !A.map.s ? null : [A.map.m.getCenter(), A.map.m.getZoom()];
   A.map.setFlight(s, spans()); if (view) A.map.m.setView(...view, { animate: false });
@@ -419,9 +479,28 @@ A.openClip = (id, t = 0, quiet = false, exact = false) => {
   const c = A.flight?.clips.find(x => x.id === id || x.thermal?.id === id); if (!c) return;
   A.cid = c.id;
   if (c.thermal?.id === id) A.ui.view = 'thermal'; else if (exact && c.thermal) A.ui.view = 'wide';
-  bar(); side(); A.layout.autoFit(); A.timeline.set(A.series, spans(), A.flight.tz_h); A.map.setFlight(A.series, spans()); A.viewer.load(A.vclip, t, quiet); playNote();
+  bar(); side(); A.layout.autoFit(); A.timeline.set(A.series, spans(), A.flight.local_h); A.map.setFlight(A.series, spans()); A.viewer.load(A.vclip, t, quiet); playNote();
 };
 /** Go to media time t of a video (a clip's, or its thermal video's), as an annotation names it: the same one is only moved. */
+/** The flight's status in the top bar, again (after annotating, which can make it in progress). */
+/** Fit to horizon (Setup › Camera): Enter saves the points marked, Backspace takes out the last, Esc stops. */
+A.horizonPick = null;
+A.horizonKey = k => {
+  const hp = A.horizonPick; if (!hp) return;
+  if (k === 'backspace') hp.pts.pop();
+  else if (k === 'escape') A.horizonPick = null;
+  else if (k === 'enter') {
+    if (hp.pts.length < 2) return toast('Click at least two points along the horizon.');
+    const v = A.viewer; A.horizonPick = null;
+    busy(null, async () => { A.update(await api(`flight/${A.fid}/horizon`, { clip: v.clip.id, frame: v.frame, media_s: v.t, pts: hp.pts })); toast('Horizon marked; the correction is worked out from every mark.'); });
+  }
+  A.viewer.draw(); side();
+};
+A.refreshStatus = () => {
+  const old = $('#status-menu'), now = statusMenu(A); if (old && now) old.replaceWith(now);
+  const row = document.querySelector(`table.flights tr[data-fid="${A.fid}"] td:last-child`);         // the list of flights, if shown
+  if (row && A.flight && A.state.project?.team?.role !== 'analyst') row.replaceChildren(statusTag(liveStatus(A, A.flight)));
+};
 A.goClip = (id, t) => id === A.vid ? A.viewer.seek(t) : A.openClip(id, t, false, true);
 /** Show the clip's wide or thermal video, at the same moment. */
 A.setView = view => {
@@ -533,7 +612,7 @@ function readout() {
   if (el.hidden) return;
   const cell = (n, x, wide) => h('div', { class: wide ? 'wide' : null }, h('span', {}, n), h('b', {}, x));
   const where = !A.cursor ? '–' : !v.pose ? '–' : !v.pose.position ? 'No log here' : spot ? fmt.pos(spot.lat, spot.lon) : 'Too near the horizon';
-  el.replaceChildren(cell(`UTC${S.sigma_s ? ` ± ${S.sigma_s.toFixed(1)} s` : ''}`, clock(utc)), cell(`Local (${zone(A.flight.tz_h)})`, clock(utc, A.flight.tz_h)), cell('In clip', `${v.t.toFixed(3)} s`), cell('Frame', v.frame == null ? '–' : String(v.frame)),
+  el.replaceChildren(cell(`UTC${S.sigma_s ? ` ± ${S.sigma_s.toFixed(1)} s` : ''}`, clock(utc)), cell(`Local (${zone(A.flight.local_h)})`, clock(utc, A.flight.local_h)), cell('In clip', `${v.t.toFixed(3)} s`), cell('Frame', v.frame == null ? '–' : String(v.frame)),
     cell('Camera height', fmt.alt(g('height'))), cell('Heading (true)', num(g('heading'), 1, '°')), cell('Pitch', num(g('pitch'), 1, '°')),
     cell('Scale', v.pose?.cm_per_px ? v.pose.cm_per_px.toFixed(2) + ' cm/px' : '–'), cell('Position under pointer', where, true));
 }
@@ -543,6 +622,7 @@ document.addEventListener('keydown', e => {
   const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (mod && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return jump(e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 30 : 10); }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if ((e.key === 't' || e.key === 'T') && !e.shiftKey && A.clip?.thermal) { e.preventDefault(); return A.setView(A.vclip?.sensor === 'thermal' ? 'wide' : 'thermal'); }
   const k = { ' ': () => A.vclip.play.ready ? A.viewer.toggle() : $('#play').click(), ArrowLeft: () => stepSeconds(e.shiftKey ? -10 : -1), ArrowRight: () => stepSeconds(e.shiftKey ? 10 : 1), ',': () => stepFrame(-1), '.': () => stepFrame(1) }[e.key];
   if (k) { e.preventDefault(); k(); }
 });

@@ -98,7 +98,21 @@ export class Follows {
     this.ann.remember(() => old ? this.ann.call(url, this.raw(old), 'PUT') : this.ann.call(url, null, 'DELETE'));
   }
   raw(r) { return { clip: r.clip, frame: r.frame, media_s: r.media_s, state: r.state, points: r.points_px, others: r.others_px, heading: r.heading_px, note: r.note, source: r.source, annotator: r.annotator }; }
-  changed() { this.draft.saved = false; this.draft.source = 'manual'; this.ann.renderSide(); this.v.draw(); busy(null, () => this.save()); }
+  changed() { this.autoHeading(); this.draft.saved = false; this.draft.source = 'manual'; this.ann.renderSide(); this.v.draw(); busy(null, () => this.save()); }
+  /** With "Heading from the rostrum tip and blowholes" on (Follow, per computer): once both are placed, the heading line runs
+   *  from the blowholes toward the rostrum tip, and follows them when they move. A heading line drawn by hand is kept. */
+  autoHeading() {
+    const d = this.draft; if (!d) return;
+    const { rostrum: r, blowholes: b } = d.points, auto = this.isAuto(d);
+    if (this.A.ui.heading_from_parts && r && b && ((!d.heading && d.headingAuto !== false) || auto)) { d.heading = [r, b]; d.headingAuto = true; }
+    else if (auto && !(r && b)) d.heading = null;               // a part it ran between was taken out
+  }
+  /** Whether the heading line is the one from the rostrum tip and blowholes (head end first). */
+  isAuto(d) {
+    const { rostrum: r, blowholes: b } = d.points, hd = d.heading;
+    if (!this.A.ui.heading_from_parts || hd?.length !== 2 || d.headingAuto === false) return false;
+    return !!(d.headingAuto || (r && b && hd[0][0] === r[0] && hd[0][1] === r[1] && hd[1][0] === b[0] && hd[1][1] === b[1]));
+  }
   setState(s) { this.draft.state = s; if (s === 'out') { this.draft.points = {}; this.draft.others = {}; this.draft.heading = null; this.arm = null; } this.changed(); }
   /** Ready to place a body part, an other point (by name) or the heading line with the next click(s). */
   arming(a) {
@@ -114,7 +128,8 @@ export class Follows {
   /** Remove one mark: 'p:<part>', 'o:<name>' or 'h'. */
   unmark(m) {
     const d = this.draft;
-    if (m === 'h') d.heading = null; else if (m.startsWith('p:')) { d.points = { ...d.points }; delete d.points[m.slice(2)]; } else { d.others = { ...d.others }; delete d.others[m.slice(2)]; }
+    if (m.startsWith('p:') && this.isAuto(d)) d.headingAuto = true;
+    if (m === 'h') { d.heading = null; d.headingAuto = false; } else if (m.startsWith('p:')) { d.points = { ...d.points }; delete d.points[m.slice(2)]; } else { d.others = { ...d.others }; delete d.others[m.slice(2)]; }
     if (this.selMark === m) this.selMark = null;
     this.changed();
   }
@@ -122,11 +137,11 @@ export class Follows {
     const d = this.draft, a = this.arm; if (!d) return;
     if (!this.ann.here()) { if (this.v.playing) this.v.pause(); return toast('Pause on a frame first.'); }
     if (!a) { if (this.selMark) { this.selMark = null; this.v.draw(); this.ann.renderSide(); } return; }
-    if (a.kind === 'part') { d.points = { ...d.points, [a.id]: p }; this.arm = null; this.selMark = 'p:' + a.id; return this.changed(); }
+    if (a.kind === 'part') { if (this.isAuto(d)) d.headingAuto = true; d.points = { ...d.points, [a.id]: p }; this.arm = null; this.selMark = 'p:' + a.id; return this.changed(); }
     if (a.kind === 'other') { d.others = { ...d.others, [a.name]: p }; this.arm = null; this.selMark = 'o:' + a.name; return this.changed(); }
     if (a.kind === 'heading') {
       if (!a.pts) { a.pts = [p]; return this.v.draw(); }
-      d.heading = [a.pts[0], p]; this.arm = null; this.selMark = 'h'; return this.changed();
+      d.heading = [a.pts[0], p]; d.headingAuto = false; this.arm = null; this.selMark = 'h'; return this.changed();
     }
   }
   /** A behavior at the frame on screen; it belongs to the step whose moment is nearest. */
@@ -202,10 +217,11 @@ export class Follows {
     return out;
   }
   drag(i, p) {
-    const d = this.draft;
+    const d = this.draft, wasAuto = this.isAuto(d);         // a heading from the parts follows them as they move
     if (i.startsWith('p:')) d.points = { ...d.points, [i.slice(2)]: p };
     else if (i.startsWith('o:')) d.others = { ...d.others, [i.slice(2)]: p };
-    else d.heading = d.heading.map((q, j) => j === +i[1] ? p : q);
+    else { d.heading = d.heading.map((q, j) => j === +i[1] ? p : q); d.headingAuto = false; }
+    if (wasAuto && (i === 'p:rostrum' || i === 'p:blowholes') && d.points.rostrum && d.points.blowholes) { d.heading = [d.points.rostrum, d.points.blowholes]; d.headingAuto = true; }
     this.selMark = i.startsWith('h') ? 'h' : i; this.v.draw();
   }
   picked(i, moved) { this.selMark = i.startsWith('h') ? 'h' : i; this.arm = null; if (moved) this.changed(); else { this.ann.renderSide(); this.v.draw(); } }
@@ -237,7 +253,7 @@ export class Follows {
       g.restore();
       if (!show('labels', key)) continue;
       const at = r.pos_px ? (onFrame ? S(r.pos_px) : W(r.locs[r.position_part])) : null;
-      if (at && (!mine || playing)) text(`${this.label(r.follow)} step ${r.k + 1}`, [at[0] + 9, at[1] - 7], '#fff');
+      if (at && (!mine || playing)) text(`${this.label(r.follow)} step ${r.k + 1}`, [at[0] + 9, at[1] - 7], '#fff', onFrame ? `s:${r.follow}-${r.k}` : null);
       else if (at && prev) text('last step', [at[0] + 9, at[1] - 7], '#fff');
     }
     if (!this.active || !this.draft || playing) return;
@@ -374,8 +390,11 @@ export class Follows {
       d.points.approximate && Object.keys(d.points).length === 1 ? h('p', { class: 'muted' }, 'An approximate position is kept for where the animal was, not for its speed.') : null,
       h('h4', {}, '3  Heading'),
       h('table', { class: 'marks' }, markRow(this.T.heading.color, 'Heading line (midline, head end first)', 'h', d.heading?.length === 2, { on: this.arm?.kind === 'heading', f: () => this.arming({ kind: 'heading' }) },
-        () => this.unmark('h'), r?.heading != null ? ` · ${num(r.heading, 0)}° ±${num(r.heading_sigma_deg, 0)}°` : '', 'h')),
-      h('h4', {}, '4  Behaviors, at the frame on screen'),
+        () => this.unmark('h'), (r?.heading != null ? ` · ${num(r.heading, 0)}° ±${num(r.heading_sigma_deg, 0)}°` : '') + (this.isAuto(d) ? ' (from the parts)' : ''), 'h')),
+      h('label', { class: 'row nowrap', title: 'Once the rostrum tip and blowholes are both placed, the heading runs from the blowholes toward the rostrum tip. A heading line drawn by hand is kept. Saved on this computer.' },
+        h('input', { type: 'checkbox', checked: !!this.A.ui.heading_from_parts, onchange: e => { this.A.ui.heading_from_parts = e.target.checked; this.A.saveUI(); if (e.target.checked && d.points.rostrum && d.points.blowholes && !d.heading) { d.headingAuto = true; this.changed(); } else this.ann.renderSide(); } }),
+        ' Heading from the rostrum tip and blowholes'),
+      h('h4', {}, '4  Behaviors'),
       h('div', { class: 'row wrap' }, this.T.behaviors.map(x => chip(x.name, x.key, false, () => busy(null, () => this.behave(x)), x.color, `Record ${x.name.toLowerCase()} at this frame${x.key ? ` (${x.key.toUpperCase()})` : ''}`))),
       h('input', { type: 'text', id: 'beh-name', placeholder: 'Other behavior: what it was, then Enter', 'aria-label': 'Name of an other behavior', style: 'width:100%',
         onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value.trim(); if (v) { e.target.blur(); busy(null, () => this.behave(this.beh('other'), v)); e.target.value = ''; } } else if (e.key === 'Escape') e.target.blur(); } }),

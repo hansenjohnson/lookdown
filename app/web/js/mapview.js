@@ -78,7 +78,7 @@ export class MapView {
     this.layers.addOverlay(this.vessel, 'Vessel track'); this.layers.addOverlay(this.boat, 'Vessel');
     this.base(base);
     this.onpick = onpick; this.last = {};
-    new ResizeObserver(() => this.m.invalidateSize()).observe(el);
+    new ResizeObserver(() => { this.m.invalidateSize(); if (this.fitLater && el.clientWidth && el.clientHeight) this.survey(); }).observe(el);
     this.ruler();
   }
   /** The 3D view (map3d.js) gets everything the map does, once it exists. */
@@ -117,7 +117,15 @@ export class MapView {
     this.bounds = line.getBounds(); this.survey();
   }
   /** Zoom to the whole flight. */
-  survey() { if (this.bounds?.isValid()) this.m.fitBounds(this.bounds.pad(0.15), { maxZoom: 19 }); }
+  /** Zoom to the whole flight. While the map is hidden (the 3D map shown) it has no size, and fitting then would zoom out
+   *  to the whole globe: it is done when the map is shown again. */
+  survey() {
+    if (!this.bounds?.isValid()) return;
+    const el = this.m.getContainer();
+    if (!el.clientWidth || !el.clientHeight) { this.fitLater = true; return; }
+    this.fitLater = false;
+    this.m.fitBounds(this.bounds.pad(0.15), { maxZoom: 19 });
+  }
   /** A ruler: click points on the map for distances and bearings; double-click, Esc or the button again to finish. */
   ruler() {
     const self = this, layer = L.layerGroup().addTo(this.m);
@@ -128,13 +136,6 @@ export class MapView {
       self.rulerBtn = b; return b;
     } });
     new Ctl().addTo(this.m);
-    const Fit = L.Control.extend({ options: { position: 'topleft' }, onAdd() {
-      const b = L.DomUtil.create('button', 'map-ruler');
-      b.type = 'button'; b.textContent = 'Survey'; b.title = 'Zoom to the whole flight';
-      L.DomEvent.disableClickPropagation(b); L.DomEvent.on(b, 'click', () => self.survey());
-      return b;
-    } });
-    new Fit().addTo(this.m);
     const pts = [];
     const bearingOf = (a, b) => { const r = Math.PI / 180, y = Math.sin((b.lng - a.lng) * r) * Math.cos(b.lat * r), x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos((b.lng - a.lng) * r); return (Math.atan2(y, x) / r + 360) % 360; };
     const draw = (hover) => {

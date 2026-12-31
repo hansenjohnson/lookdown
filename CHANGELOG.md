@@ -2,6 +2,101 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.37.0 — 2026-12-31
+
+- **Settings › Picture:** brightness, contrast, color, midtones, sharpening and Invert are now a Settings page instead of a menu over the video (double-click a slider to reset it). While any is changed, **Picture adjusted** shows above the video and goes there.
+- **Setup › Flight › Metadata:** "Its row" is now **Row**, showing just the row found; the "from the list" notes are gone, and every value shows as plain text. The flight list's notes are **Field notes**, apart from the flight's own Notes.
+- **Setup › Review: Metadata checked**, a line of the checklist saying how many fields are filled and from where. Metadata now counts as setup, so changing it after the review shows as Setup changed.
+- **Setup › Camera › Calibration:** the objects and their known lengths come first, then measuring them.
+- **Labels on the video can be dragged** (markups', measurements' and follow steps'), on a paused frame, to where they can be read. A thin line joins a moved label to what it labels; it is kept with the flight's annotations (so it shows for everyone, and in saved frames and clips), and undo puts it back.
+- **Annotate › Markup's table:** a click on a row goes to that markup and picks it out, with whatever else is annotated there, without opening it; **Edit** in its row opens it to change it. The timeline and Project › Summary also only go there.
+- **Fixed:** labels on the video had black spikes out of some letters (M, V, W): their outline now has round corners.
+- **Fixed:** a frame could fail to show (an error 500) when several videos were in use at once: the oldest open video was closed while another request was still reading it. It now opens again.
+
+## 0.36.0 — 2026-12-31
+
+- **Project › Summary** (after Saved) has the whole project together: every flight's metrics and each identified individual (from Metrics › Project) and every flight's markup (from Project › Markup). Metrics now has only This flight.
+- **Annotate › Markup in three steps:** choose the **tool** (Point, Path, Polygon, **Frame** or **Clip**, keys 1–5), **make it** (place the point, draw the path or polygon, use the frame on screen, or set a clip's start and end with I and O or the timeline's bars), then **describe it** (its category and notes) and save it.
+  - The categories are fixed: **None** (the default), **Measurement**, **Region of interest**, **Showcase**, **Flag**, **Issue** and **Other** (named when chosen, such as Entanglement; names used before are offered again). They are no longer in Settings › Annotations.
+  - Each markup is numbered in its flight (**M1**, **M2**…, never given again) and named with its flight across the project (**1B-M3**). A table below lists them all, with their size (length, area or duration).
+  - The Note shape and the end time on points, paths and polygons are gone: Frame and Clip take their place.
+- **Saved frames and clips are recorded on markups.** Saving a markup's frame (with its drawing) or clip keeps a record on it: when, who, the files and the settings, shown with the markup, in Project › Summary and in `markup.csv` (*saved_files*). The Export tab's **Export current frame…** and **Export clip…** go to Markup with a Frame or Clip markup filled in, to choose its category before **Save markup and frame…** (or **clip…**).
+- `markup.csv`: *markup* (M1…) instead of the internal id, *tool* instead of shape, *notes* instead of text, the typed name for Other as the category, and new *duration_s* and *saved_files*.
+
+## 0.35.0 — 2026-12-31
+
+- **Setup › Flight says what the flight is and which files it uses.**
+  - **Metadata**: date, flight number, drone, pilot, visual observer, purpose, cruise ID, operation area, takeoff and landing, flight record file and notes, typed in or taken from the survey's **flight list** (an .xlsx or .csv with a row per flight, chosen once per project). Each flight finds its row by its log file's name, or else by its date and flight number; another row can be chosen. Typed values are kept over the list's. Metadata goes into `settings.json` in exports.
+  - **Files**: the videos (with ×, Look for clips again and thermal videos) and the flight log, lidar log and vessel track pickers (with Match again), moved from Sync. **Sync** now holds only clocks and matching.
+- **Fit to horizon** (Setup › Camera): mark the real horizon on a frame or more, and a pitch and roll correction is worked out for the whole flight and used everywhere. With marks at different tilts, it also says if the field of view looks off.
+- **Heading from the rostrum tip and blowholes** (Annotate › Follow, an option): once both are placed, the heading runs from the blowholes toward the rostrum tip, drawn on the frame. A heading drawn by hand is kept.
+- **The fluke notch no longer gives a position** (or speed): it moves too freely from the body. A step's position is its blowholes, else its rostrum tip, else the approximate position.
+- **Batch processing** in Project › Current, below the flights: **Playback copies** (moved there) and **Log-video synchronization**, matching every flight's log to its picture's movement in the background, with each flight's result.
+- **The tabs stay at the top** of the side pane while it scrolls.
+
+## 0.34.0 — 2026-12-31
+
+- **Annotate › Markup**, for anything worth noting that isn't a follow or a body condition measurement. Each markup is a **point**, a **path** (a scar, a line of gear), a **polygon** (a region) or a **note** (text only) on a paused frame, with a category (*Point of interest*, *Unusual behavior*, *Photo*, *Region of interest*, *Flag*, *Issue*, each with a key; editable in Settings › Annotations), a text, optionally an animal (Field ID and EGNO), and optionally an end time.
+  - A path's length and a polygon's area and perimeter are worked out on the water, with warnings (no camera position, a point above the horizon, a camera far from straight down, a point near the picture's edge). They are listed lower in the tab (**Lengths and areas**) and exported, but never count in Metrics.
+  - **Flags** and **issues** stay open until **Mark resolved** (which records who); **Mark complete** lists those still open.
+  - Markup can be added to a flight marked complete without reopening it. Selected markup can be moved point by point, redrawn, given an end, or have its frame saved.
+  - Markup shows on the video (its own layer), on the timeline (a Markup lane), in **Project › Markup** (every flight's, filtered, opening the flight at the markup) and in exports (`markup.csv`, also in a team's combined tables). The lead sees an analyst's markup in the read-only view.
+- **Fixed:** Mark complete didn't list an unfinished body condition measurement.
+
+## 0.33.0 — 2026-12-30
+
+- **The lead sees an analyst's annotations:** on a flight an analyst has copied to the team folder, a menu beside the flight's status chooses **Your annotations** or an analyst's (and round). Theirs show everywhere (video, timeline, maps, Annotate, Metrics, exports), read only, with a note saying whose they are.
+- **Calibration is part of Setup › Camera:** measuring objects of known length, and **Objects and known lengths** (names, lengths, adding and taking out objects) at the bottom of Camera. The objects are no longer in Settings › General or Settings › Annotations: they are set only here.
+- **A padlock for analysts:** in a team, Setup's tab shows a padlock, and its settings (and Settings › Annotations) are locked for analysts; calibration objects can still be measured. The rest of Settings is each computer's own, for what it shows.
+
+## 0.32.0 — 2026-12-30
+
+- **Fixed:** going back from the 3D map to the flat map could show the whole globe: a flight opened while the flat map was hidden was fitted to a map with no size. It is now fitted when the flat map is shown.
+- **Fixed:** "nullnullnull" beside Join (Project › Team).
+- **Behaviors:** **Right side** (R), **Left side** (E), **Belly** (Y) and **Fluke slap** (S) are new, and Flukes out is now **Fluke dive**. Projects made before get them too, once (a key the project already uses is left off, and one taken out stays out). The heading reads just "4 Behaviors". G and T can't be behavior keys (they go back to the step and switch the video).
+- **Metrics › Project:** a click on a flight opens its details under its row: each follow, each body condition measurement, and its calibration, with **Open this flight**.
+
+## 0.31.0 — 2026-12-30
+
+- **Setup, simpler.** Flight has just the name, platform, notes and Remove flight. Sync starts with the **time zones**, then the GPS clock, the **clips** (moved from Flight, with ×, Look for clips again and their thermal videos), the flight log and the vessel. Camera has the **camera height** (launch height and method, moved from Flight) and the calibration warning beside the calibration summary. Longer explanations are folded under **Details** on each page.
+- **Survey vessel:** the takeoff and landing table no longer has a "Vessel clock" column, nor the note about a vessel barely moving; its explanation is one sentence. A correction is still offered when takeoff and landing both suggest the same one.
+- **Ready to analyze, the same everywhere:** the top bar and the list of flights use the same words (**Ready to analyze**, **Setup changed**, **Check setup**, **Not reviewed**); a doubt from finding flights (such as the time zone) shows as Check setup until the flight is reviewed, and is listed in Setup › Review.
+- **Status, the same everywhere:** the list of flights shows the open flight's status as annotated just now (it could still say Not started after the first annotation), and updates as you annotate.
+- **Playback copies:** a clip on screen switches to its new copy as soon as one is made (or made again), instead of reading on from the file it had, which could stop it playing. **Show copies folder** opens the `lookdown-playback` folder, and **Which** lists the videos still without a copy.
+
+## 0.30.1 — 2026-12-30
+
+- **The icon, "Teal on light":** a dark teal lookdown fish over the water on a pale sky, with a plain white eye looking straight down, in the browser tab, the name card, Settings › About and the double-clickable icon (which the start file makes again by itself on the next start).
+
+## 0.30.0 — 2026-12-30
+
+- **Ready to analyze, in the top bar:** a tag beside the flight's name says whether its setup has been reviewed (**✓ Ready to analyze**, **Not reviewed**, or **! Setup changed** since); a click opens Setup › Review.
+- **Setup › Review:** the Ready to analyze checklist has a tab of its own. **Setup › Calibration** moved from Annotate, after Camera.
+- **Fixed:** the heading check in the review ignored the heading set in Setup › Camera (it used the platform's usual one), so changing it didn't clear the warning.
+- **The Mavic 3TA's heading is taken as true.**
+- **Local time apart from the camera's clock** (Setup › Sync › Time zones). A drone whose clock was left on another zone (Eastern, on a survey in Atlantic time) keeps its clips where they are: set **Local time** to the survey's zone and everything shown, exported and subtitled in local time follows; the **Camera's clock** zone (which does move the clips) now asks before changing. Exports' `settings.json` has `local_tz_h`.
+- **T** switches between the RGB and thermal video.
+- **Body condition:** a landmark that can't be seen has its own **Skip** button, and shows as *skipped*, so it's plain it wasn't forgotten (× undoes it). **‹ Previous** and **Next ›** at the top right go through Landmarks, Midline, Widths, Grades and Background; **Delete** and **Done** moved to the bottom right.
+- **Metrics:** "Metrics relying on categories graded 3 were not calculated: …" in place of the old wording about grades "of 3 or poorer".
+- **Zoom to survey** (was Survey) is in the map's header, works on the 3D map too, and stops following the drone.
+
+## 0.29.0 — 2026-12-30
+
+**Working as a team.** Working alone is unchanged: none of this appears in a project that isn't shared.
+
+- **Project › Team.** The lead shares a project with a team folder (a synced OneDrive or SharePoint folder, or a network drive), names the analysts, **publishes** reviewed flights (their setup and the annotation definitions) and **assigns** them: flights × analysts, with what to annotate (everything, follows, body condition or calibration) and notes. Assigning a flight to an analyst again makes a second **round**, with annotations of its own. The Team page shows each assignment's status and when it was last copied, with totals.
+- **Joining.** With no project open, an analyst chooses the team folder, their name and their own copy of the data. Their project lists **their flights** (Project › Current), grouped by status. Setup and definitions are the lead's: they come from the team folder each time the project opens, and the server refuses changes to them. Analysts need the version the lead last published with, or newer; with an older one they can look but not annotate.
+- **Copying to the team folder.** An analyst's annotations stay in their own project, as when alone. A copy goes to their folder in the team folder when they open another flight, mark one complete, close the project, press **Sync now**, and every few minutes while there are changes. Each file is written whole and then put in place, and only the lead writes `master/`, each analyst only their own folder. The top bar says when it was last copied. Offline, it tries again later. Joining on a second computer brings the copies back; a flight changed on two computers asks which to keep and keeps the other aside.
+- **Everyone's annotations together.** **Save everyone's tables…** (Team page) writes follows, steps, behaviors and measurements of every analyst, with the flight, analyst and round on each row and the **EGNO** beside each field ID (field IDs are each analyst's own; the EGNO joins them), plus assignments, flights and individuals tables.
+
+**For everyone:**
+
+- **Flight status.** Each flight is *Not started*, *In progress*, *Complete* or *Nothing to annotate*, shown beside its name (with **Mark complete…**, **Mark nothing to annotate** and **Reopen…**) and in the list of flights, which can be narrowed to one status. Mark complete lists anything unfinished first. A marked flight can't be changed until reopened; reopening keeps a copy as it was. Exports say the status.
+- **Ready to analyze** (Setup › Flight) checks a flight's setup: videos, clocks, log, the picture's movement, height, vessel, heading and calibration. **Mark reviewed** records the check; the list of flights says *Changed* if the setup changes afterwards.
+- **Playback copies kept with the raw data.** **Make playback copies…** (Project › Current) makes 4K videos' copies once, into `lookdown-playback` in the data folder, checked against their originals, so every project and computer using the drive plays them straight away. `python3 -m app --prepare DATA_FOLDER` does the same from a terminal, for a whole drive.
+- **Metrics › Project**: every started flight together (follows, time above and below water, blow rate, measurements) and each individual (EGNO) across flights (length, BAI, volume), each saved as CSV. Metrics › This flight is as before.
+- The flight-status lists in the Project tab show whether each flight's setup was reviewed.
+
 ## 0.28.0 — 2026-12-30
 
 - **Check for updates** in Settings › About: asks GitHub for the latest release (https://github.com/hansenjohnson/lookdown/releases), only when pressed, and if it's newer shows its notes, a link to it, and how to update. Nothing is downloaded or installed.

@@ -9,6 +9,8 @@
 - **Calibration**: objects of known length check each flight's scale.
 - **The survey vessel**: its distance, bearing and course relative to the drone and to each whale.
 - **Maps and a timeline**: the drone's track and camera view in 2D and 3D, and every annotation and log feed along the flight.
+- **Projects**: each flight's status (mark complete), a review of its setup before analyzing, metrics across the whole project and by individual (EGNO), and playback copies made once and kept with the raw data.
+- **Teams**: a lead shares a project through a shared folder (OneDrive, SharePoint or a network drive), publishes reviewed flights and assigns them; analysts annotate on their own computers, their work is copied to the shared folder now and then, and the lead puts everyone's annotations together. Working alone is unchanged.
 - **Export**: tables (CSV) in UTC and SI units, full-resolution frames with camera metadata for measuring in other programs, and frames and video clips as shown, with subtitles.
 
 ## Install and start

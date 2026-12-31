@@ -1,18 +1,20 @@
 // The Project tab: this project (its name, data folder and flights), the other projects, and finding flights to add.
-import { h, api, busy, toast, day, clock, dur, zone, info } from './util.js';
+import { h, api, busy, toast, day, clock, dur, zone, info, num } from './util.js';
+import { STATES, statusTag, liveStatus, readiness } from './status.js';
 import { pickFolder, modal } from './dialogs.js';
+import { myFlights } from './team.js';
 
 const when = (t, ms = 0) => t == null ? '–' : `${day(t)} ${clock(t, 0, ms)}`;
 const start = f => {           // a flight's first moment, local time (roughly, for a flight not opened since the program started)
   const c = f.clips[0], u = c && (f.resolved?.sync.clips[c.id]?.utc0 ?? f.start_utc);
-  return u == null ? null : u + f.tz_h * 3600;
+  return u == null ? null : u + (f.local_h ?? f.tz_h) * 3600;
 };
 
 /** The Project tab, with a project open. */
 export function projectTab(A) {
   if (!A.state.project) return [h('h2', {}, 'No project open'),
     h('p', {}, 'Create one below, or open one in ', h('button', { class: 'link', onclick: () => A.goPage('saved') }, 'Saved'), '.'), newProject(A)];
-  const p = A.state.project, fl = p.flights;
+  const p = A.state.project, fl = p.flights, analyst = p.team?.role === 'analyst';
   const changeRoot = e => busy(e.target, async () => {
     const d = await pickFolder('Where is the data folder (the videos and logs)?', p.data_root || undefined); if (!d) return;
     A.update(await api('project/relocate', { data_root: d }));
@@ -25,17 +27,101 @@ export function projectTab(A) {
         h('button', { onclick: changeRoot }, 'Change…'))),
     p.root_missing ? h('p', { class: 'note' }, p.data_root ? 'The data folder isn’t there. Is the drive connected? If it has a new name or letter, press Change… and choose it.' : 'Choose where the data folder is on this computer.')
       : h('p', { class: 'muted' }, 'The data folder is only read. Where it is is remembered on each computer, so it can be another drive letter or name on another.'),
-    h('div', { class: 'row' }, h('button', { class: 'primary', disabled: p.root_missing, onclick: e => findFlights(A, e.target) }, 'Find flights…'),
+    h('div', { class: 'row' }, analyst ? null : h('button', { class: 'primary', disabled: p.root_missing, onclick: e => findFlights(A, e.target) }, 'Find flights…'),
       h('button', { title: 'Open the project’s folder: its annotations, exports and cache', onclick: e => busy(e.target, () => api('reveal', { which: 'project' })) }, 'Show project folder'),
       h('span', { class: 'grow' }), h('button', { onclick: e => busy(e.target, async () => A.update(await api('project/close', {}))) }, 'Close project')),
-    h('h3', {}, `Flights (${fl.length})`),
+    ...(analyst ? [myFlights(A)] : flightList(A, fl)),
+    fl.length ? h('h3', { style: 'margin-top:18px' }, 'Batch processing', info('Work done for many flights at once, one after another in the background, while you go on working.')) : null,
+    fl.length ? playbackBox(A) : null,
+    fl.length && !analyst ? motionBatchBox(A) : null];
+}
+
+/** Playback copies kept with the raw data: made once for every video too big (or the wrong kind) to play in the browser,
+ *  into a folder of the data folder, so every project and computer using the drive plays them at once. */
+let preparePoll = null;
+function playbackBox(A) {
+  const j = A.state.prepare, running = j && !j.done;
+  const box = h('div', { class: 'box', id: 'playback-box' });
+  const head = h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Playback copies',
+    info([h('p', {}, '4K videos (and others the browser can’t play) need a smaller copy to play. Made here, the copies are kept with the raw data, in a folder at the top of the data folder, so every project and computer using this drive plays them straight away.'),
+      h('p', {}, 'Each copy is checked against its original (its length and frames). Paused frames and measurements always come from the originals. Without these, each computer makes its own copy the first time a clip is played.')])));
+  box.append(head);
+  if (running) {
+    head.append(h('button', { onclick: e => busy(e.target, async () => A.update(await api('project/prepare', null, 'DELETE'))) }, 'Stop'));
+    box.append(h('p', {}, `Making ${j.made + 1} of ${j.total}: ${j.current} (${Math.round(100 * j.progress)}% of all)`));
+    clearTimeout(preparePoll);
+    preparePoll = setTimeout(async () => { const st = await api('state').catch(() => null); if (!st || A.state.project?.folder !== st.project?.folder) return;
+      if (st.prepare?.done) return A.update(st);       // finished: the clip on screen plays from its new copy
+      A.state = st; if (A.page === 'project') A.side(); }, 1500);
+  } else {
+    const note = h('p', { class: 'muted' }, 'Looking…'), which = h('div');
+    const show = h('button', { hidden: true, title: 'Open the folder of playback copies, in the data folder', onclick: e => busy(e.target, () => api('reveal', { which: 'playback' })) }, 'Show copies folder');
+    head.append(show);
+    head.append(h('button', { onclick: e => busy(e.target, async () => { A.update(await api('project/prepare', {})); toast('Making playback copies, one after another. You can go on working.'); }) }, 'Make playback copies…'));
+    api('project/prepare').then(r => {
+      show.hidden = !r.there;
+      note.textContent = !r.writable ? `The data folder can’t be written to, so copies can’t be kept there.`
+        : r.todo ? `${r.todo} video${r.todo > 1 ? 's' : ''} still need${r.todo > 1 ? '' : 's'} a copy (kept in ${r.folder}).` : `Every video that needs one has a copy (in ${r.folder}).`;
+      if (r.todo) which.replaceChildren(h('details', {}, h('summary', {}, 'Which'), h('ul', {}, r.names.map(n => h('li', {}, n)))));
+    }).catch(() => note.textContent = '');
+    box.append(note, which);
+    if (j?.done) box.append(h('p', { class: 'muted' }, `Last time: ${j.made} made${j.stopped ? ', then stopped' : ''}.`), ...j.errors.map(x => h('p', { style: 'color:var(--alert)' }, x)));
+  }
+  return box;
+}
+
+/** Batch processing › Log-video synchronization: match every flight's log to its picture's movement (Setup › Sync), one
+ *  flight after another. */
+let motionPoll = null;
+function motionBatchBox(A) {
+  const box = h('div', { class: 'box', id: 'motion-box' });
+  const head = h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Log-video synchronization',
+    info('Matches each flight’s log to its picture’s movement (as Match in Setup › Sync does): the turns of the camera in the log are lined up with the picture sliding, to about a tenth of a second. Each flight’s clips are read once, a minute or two each. Flights already matched are left as they are unless you choose Match again.')));
+  box.append(head, h('p', { class: 'muted' }, 'Looking…'));
+  const NAMES = { matched: 'matched', failed: 'couldn’t be matched', not_matched: 'not matched yet', queued: 'waiting', running: 'reading now', error: 'stopped by a problem' };
+  api('project/motion').then(M => {
+    const n = M.counts, busyNow = (n.queued || 0) + (n.running || 0), run = M.flights.find(f => f.state === 'running');
+    const todo = M.flights.filter(f => f.log && f.state !== 'matched' && f.state !== 'queued' && f.state !== 'running').length;
+    head.replaceChildren(head.firstChild);
+    if (busyNow) head.append(h('button', { onclick: e => busy(e.target, async () => { A.update(await api('project/motion', null, 'DELETE')); }) }, 'Stop'));
+    else head.append(h('button', { disabled: !todo, onclick: e => busy(e.target, async () => { const r = await api('project/motion', {}); A.update(r.state); toast(`${r.started} flight${r.started === 1 ? '' : 's'} to match, one after another.${r.skipped.length ? ` Left out: ${r.skipped.join('; ')}` : ''}`, !!r.skipped.length, !!r.skipped.length); }) },
+      todo ? `Match ${todo} flight${todo === 1 ? '' : 's'}` : 'All matched'));
+    box.replaceChildren(head,
+      h('p', {}, Object.entries(n).map(([k, v]) => `${v} ${NAMES[k] || k}`).join(' · ')),
+      run ? h('p', {}, `Reading ${run.name}${run.clip ? `, ${run.clip}` : ''}: ${Math.round(100 * (run.progress || 0))}%`) : null,
+      h('details', {}, h('summary', {}, 'Each flight'), h('table', { class: 'kv' }, M.flights.map(f => h('tr', {}, h('td', {}, f.name),
+        h('td', {}, !f.log ? h('span', { class: 'muted' }, 'no log') : f.state === 'matched' ? `matched ±${num(f.sigma_s, 2)} s` : h('span', { class: f.state === 'failed' || f.state === 'error' ? 'note' : 'muted', title: f.why || '' }, NAMES[f.state] + (f.why ? `: ${f.why}` : ''))))))),
+      !busyNow && n.matched ? h('button', { class: 'link', onclick: e => { if (confirm('Match every flight again, including those already matched?')) busy(e.target, async () => { const r = await api('project/motion', { redo: true }); A.update(r.state); }); } }, 'Match every flight again') : null);
+    clearTimeout(motionPoll);
+    if (busyNow) motionPoll = setTimeout(() => { if (A.page === 'project') A.side(); }, 2000);
+  }).catch(e => box.replaceChildren(head, h('p', { style: 'color:var(--alert)' }, e.message)));
+  return box;
+}
+
+/** The project's flights, with their status (and whether their setup was reviewed), filtered by status. Click one to open it. */
+export function flightList(A, fl, title = 'Flights') {
+  const want = A.ui.flight_filter || 'all';
+  const shown = fl.filter(f => want === 'all' || liveStatus(A, f).state === want);
+  const count = s => fl.filter(f => liveStatus(A, f).state === s).length;
+  return [h('div', { class: 'row', style: 'margin-top:14px' }, h('h3', { class: 'grow', style: 'margin:0' }, `${title} (${fl.length})`),
+      fl.length ? h('select', { 'aria-label': 'Show flights', onchange: e => { A.ui.flight_filter = e.target.value; A.saveUI(); A.side(); } },
+        h('option', { value: 'all', selected: want === 'all' }, 'All'),
+        ...Object.entries(STATES).map(([k, n]) => h('option', { value: k, selected: want === k }, `${n} (${count(k)})`))) : null),
     fl.length ? h('div', { class: 'scrollbox', 'data-keep': 'flights' }, h('table', { class: 'ann flights' },
-      h('thead', {}, h('tr', {}, ['Flight', 'Starts (local)', 'Clips', 'Log', ''].map(t => h('th', {}, t)))),
-      h('tbody', {}, fl.map(f => h('tr', { class: f.id === A.fid ? 'sel' : '', onclick: () => A.openFlight(f.id) },
+      h('thead', {}, h('tr', {}, ['Flight', 'Starts (local)', 'Clips', 'Log', 'Setup', 'Status'].map(t => h('th', {}, t)))),
+      h('tbody', {}, shown.map(f => h('tr', { class: f.id === A.fid ? 'sel' : '', 'data-fid': f.id, onclick: () => A.openFlight(f.id) },
         h('td', {}, h('b', {}, f.name)), h('td', { class: 'mono' }, when(start(f))), h('td', {}, String(f.clips.length)),
         h('td', { title: f.log?.path || '' }, f.log ? f.log.path.split('/').pop() : h('span', { class: 'muted' }, 'none')),
-        h('td', {}, f.match_note ? h('span', { class: 'tag fair', title: f.match_note }, 'Check') : '')))))) :
-      h('p', { class: 'muted' }, 'No flights yet. Find flights… looks through the data folder.')];
+        h('td', {}, reviewTag(f)),
+        h('td', {}, statusTag(liveStatus(A, f)))))))) :
+      h('p', { class: 'muted' }, 'No flights yet. Find flights… looks through the data folder.'),
+    fl.length && !shown.length ? h('p', { class: 'muted' }, 'No flights with that status.') : null];
+}
+
+/** Whether a flight is ready to analyze (Setup › Review): the same words as the top bar's tag. */
+export function reviewTag(f) {
+  const r = readiness(f);
+  return r.cls === 'none' ? h('span', { class: 'muted', title: r.title }, r.text) : h('span', { class: `tag ${r.cls}`, title: r.title }, r.text);
 }
 
 /** A new project: a name and the data folder (Project › Current, only while no project is open). */

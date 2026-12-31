@@ -169,7 +169,7 @@ def srt_text(F, clip: dict, media_s: float) -> str:
     pose = F.pose(clip, media_s)
     lines = [f"{F.rec['name']} · {clip['name']}"]
     if pose.get("utc") is not None:
-        tz = F.rec.get("tz_h") or 0
+        tz = F.local_h or 0
         zone = "UTC" + (f"{'+' if tz > 0 else '−'}{abs(tz):g}" if tz else "")
         lines.append(f"{_iso(pose['utc'], ms=1).replace('T', ' ').replace('Z', '')} UTC · {_iso(pose['utc'], tz, 1)[11:]} local ({zone})")
     else:

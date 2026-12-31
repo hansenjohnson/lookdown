@@ -61,21 +61,41 @@ app/
   catalog.py     what the data folder holds, read once (several files at a time) and remembered in the project by path, size and date
   project.py     project.json, the projects list, the data folder per computer (settings → data_roots, by project id), suggesting flights
                  from the catalog and matching them to logs and time zones (match_log), the folder picker's listing
-  server.py      routes (listed together in Server.build), the request guard, the frame cache, background work
+  markup.py      Annotate › Markup: points, paths, polygons, frames and clips worked out (UTC, points on the water, lengths,
+                 areas, warnings), labels (M1; 1B-M1 across a project), and markup.csv with each one's saved files. Never in
+                 Metrics. The categories are fixed (annotations.MARKUP_CATEGORIES); the store numbers markups (markup_next)
+  review.py      Setup › Review: the checklist, and a flight's review (who, when, and a fingerprint of its setup,
+                 so a later change shows as stale)
+  projectmetrics.py  Project › Summary: each started flight's row and complete body condition measurements by EGNO, combined
+                 (also over a team's copied annotations), and CSV
+  flightlist.py  the survey's flight list (Setup › Flight › Metadata): an .xlsx read with zipfile and XML (shared strings, date
+                 styles) or a CSV, its columns recognized by heading, and a flight's row found by log name or date and flight number
+  horizon.py     Fit to horizon: a pitch and roll correction (and a field of view hint) from points marked on the real horizon,
+                 by Gauss-Newton on each point's elevation against the dip; flight.py's pose() and series() add it
+  prepare.py     python -m app --prepare DATA_FOLDER: playback copies kept with the raw data (media.make_shared), from a terminal
+  team.py        working as a team: the team folder (master/ written by the lead, analysts/<name>/ by each analyst), sharing,
+                 publishing, assignments and rounds, joining, and an analyst's Sync (copies of changed annotation files, written
+                 whole then put in place; two computers' copies kept apart until the analyst chooses). See its docstring
+  server.py      routes (listed together in Server.build), the request guard (and team_guard: an analyst's setup refused, an
+                 older version view-only, opening another flight copies to the team folder), the frame cache, background work
   web/js/        app (putting it together, moving through time, keeping windows in step), layout (panes, pop-outs),
                  viewer (canvas; JPEG or lossless PNG frames when paused), annotate (data, overlay, layers, Metrics, Settings › Annotations, undo),
                  follow (Annotate › Follow, step by step, and a follow's step table), measure (Annotate › Body Condition and Calibration: landmarks
                  first, then the midline through those ticked for it), map3d (the 3D map, three.js, loaded when first shown), glyphs (one look for
                  each kind of mark), timeline, mapview (with the coastline made drawable across the 180° meridian), side (Setup, Settings › General
-                 and Shortcuts, Export, About), project (the Project tab, the projects list, Find flights), clipexport (Save frame, marking and exporting a clip),
+                 and Shortcuts, Export, About), project (the Project tab, the projects list, Find flights), clipexport (saving a frame, marking and saving a clip; each saved through a markup, which records it),
                  vesselview (the vessel's timeline feeds and lane of fixes), guide (Settings › Guide and About's changelog, from Markdown),
+                 status (a flight's status menu), projectmetrics (Project › Summary), team (Project › Team; an analyst's flights),
+                 markup (Annotate › Markup in three steps, and Project › Summary's markup),
                  dialogs, util (helpers, geometry)
   web/icon.svg   the icon drawn for small sizes (the browser tab, the name card); web/img/ the full drawing (icon.svg) and the
                  icon files the shortcut uses: app.icns (Mac), app.ico (Windows, 16 to 256 px), app.png (1024 px)
   web/vendor/    Leaflet, topojson, three.js r147 and the Natural Earth coastline, unchanged
 docs/            USER_GUIDE.md (shown in Settings › Guide, served as GET /api/guide; CHANGELOG.md as GET /api/changelog), DEVELOPERS.md
 tests/           pytest: test_app (media, clocks, projects, server), test_annotations (store, measurements, exports), test_metrics (follows),
-                 test_vessel, test_security (every route refuses what it should), test_core (saving, Python and package versions)
+                 test_vessel, test_security (every route refuses what it should), test_core (saving, Python and package versions),
+                 test_status (flight status, review, playback copies kept with the data, Metrics › Project), test_team (a team, from
+                 sharing to the combined export)
   ui/            browser walkthroughs (Playwright) over the example data; not run by pytest (README.md there)
 ```
 
@@ -84,7 +104,11 @@ tests/           pytest: test_app (media, clocks, projects, server), test_annota
 | What | Where | Why |
 |---|---|---|
 | Decisions: flights, clock marks, heights, definitions | `<project>/project.json` | the record |
-| Annotations | `<project>/annotations/<flight>.json` | the record |
+| Annotations | `<project>/annotations/<flight>.json` (a team's later rounds: `<flight>.r<n>.json`; a marked version kept on reopening: `<flight>.marked-<time>.json`) | the record |
+| Playback copies kept with the raw data | `<data folder>/lookdown-playback/<path>.mp4`, with a `.json` beside each (the original's size, frames, length) | made once per drive |
+| A team's files | the team folder: `master/` (team.json, project.json, assignments.json), `analysts/<name>/` (annotations, status.json) | shared |
+| Where the team folder is | this computer's `settings.json` → `team_folders[team id]` | differs between computers |
+| What an analyst last copied | `<project>/team-sync.json` | to copy only changes, and find two computers' changes |
 | Exports | a folder chosen each time (the last one is remembered per computer) | results leave by export |
 | What was read from the data folder; picture movement | `<project>/cache/` | can be rebuilt |
 | Where the data folder is | this computer's `settings.json` → `data_roots[project id]` | differs between computers |

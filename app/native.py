@@ -86,6 +86,39 @@ def choose_folder(start: str | None, prompt: str = "Choose a folder") -> str | N
     raise Unavailable("No folder dialog can be shown on this computer.")
 
 
+def choose_file(start: str | None, prompt: str = "Choose a file", kinds: tuple = ()) -> str | None:
+    """The computer's own "Open" dialog, for one file (of the extensions in `kinds`, without dots). The path, or None."""
+    _off()
+    start, system = _start(start), platform.system()
+    try:
+        if system == "Darwin":
+            types = f' of type {{{", ".join(chr(34) + k + chr(34) for k in kinds)}}}' if kinds else ""
+            script = (f'POSIX path of (choose file with prompt "{_as_q(prompt)}"{types} '
+                      f'default location (POSIX file "{_as_q(start)}"))')
+            r = _run(["osascript", "-e", script])
+            return (r.stdout.strip() or None) if r.returncode == 0 else None
+        if system == "Windows":
+            flt = ("Files (" + ";".join(f"*.{k}" for k in kinds) + ")|" + ";".join(f"*.{k}" for k in kinds) + "|" if kinds else "") + "All files (*.*)|*.*"
+            ps = ("Add-Type -AssemblyName System.Windows.Forms;" + _PS_OWNER +
+                  "$f=New-Object System.Windows.Forms.OpenFileDialog;"
+                  f"$f.Title='{_ps_q(prompt)}';"
+                  f"$f.InitialDirectory='{_ps_q(start)}';"
+                  f"$f.Filter='{_ps_q(flt)}';"
+                  "if($f.ShowDialog($o) -eq 'OK'){$f.FileName}")
+            r = _run(["powershell", "-NoProfile", "-STA", "-Command", ps])
+            return r.stdout.strip() or None
+        for cmd in (["zenity", "--file-selection", f"--title={prompt}", f"--filename={start}/"],
+                    ["kdialog", "--getopenfilename", start, "--title", prompt]):
+            try:
+                r = _run(cmd)
+            except FileNotFoundError:
+                continue
+            return (r.stdout.strip() or None) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    raise Unavailable("No file dialog can be shown on this computer.")
+
+
 def choose_save(start: str | None, name: str, prompt: str = "Save as") -> str | None:
     """The computer's own "Save as" dialog, suggesting `name` in `start`; it asks before replacing a file. The path, or None."""
     _off()

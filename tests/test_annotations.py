@@ -121,18 +121,37 @@ def test_template_checks():
         check_template({**T, "measure": {**T["measure"], "volume_method": "ellipse"}}, {})
     ok = check_template({**T, "measure": {**T["measure"], "volume_method": "ellipse", "hw_ratios": {"10": 0.7, "5": "0.6"}}}, {})
     assert list(ok["measure"]["hw_ratios"]) == ["5.0", "10.0"]
-    assert merged({}) == json.loads(json.dumps(DEFAULT_TEMPLATE)) and merged(None) == merged({})
+    m = merged({})
+    assert m["follow"].pop("defaults_seen") and m == json.loads(json.dumps(DEFAULT_TEMPLATE)) and merged(None) == merged({})
+
+
+def test_new_default_behaviors_join_a_project_once():
+    """Behaviors added to the defaults since a project was made join it (before Other, without a key that's taken), once:
+    one taken out afterwards stays out. "Flukes out" becomes "Fluke dive"."""
+    old = json.loads(json.dumps(DEFAULT_TEMPLATE))
+    old["follow"]["behaviors"] = [{"id": "blow", "name": "Blow", "key": "b", "color": "#9fd8ff"},
+                                  {"id": "flukes_out", "name": "Flukes out", "key": "f", "color": "#ff4da6"},
+                                  {"id": "lunge", "name": "Lunge", "key": "s", "color": "#123456"},
+                                  {"id": "other", "name": "Other behavior", "key": "o", "color": "#d0d0d0"}]
+    m = merged(old)
+    beh = {b["id"]: b for b in m["follow"]["behaviors"]}
+    assert beh["flukes_out"]["name"] == "Fluke dive" and beh["right_side"]["key"] == "r" and beh["belly"]["name"] == "Belly"
+    assert beh["fluke_slap"]["key"] is None                                     # S was the project's own Lunge
+    assert m["follow"]["behaviors"][-1]["id"] == "other"
+    kept = check_template({**m, "follow": {**m["follow"], "behaviors": [b for b in m["follow"]["behaviors"] if b["id"] != "belly"]}}, {})
+    assert "belly" not in {b["id"] for b in merged(kept)["follow"]["behaviors"]}     # taken out: stays out
 
 
 def test_parts_come_from_the_program():
-    """A project's template from 0.10 (four parts, no approximate) gets the parts added since, keeping its colors."""
+    """A project's template from 0.10 (four parts, no approximate) gets the parts added since, keeping its colors; the
+    fluke notch is taken out of where a step's position comes from."""
     t = json.loads(json.dumps(DEFAULT_TEMPLATE))
     t["follow"]["parts"] = [{"id": "rostrum", "name": "Rostrum tip", "key": "1", "color": "#123456"}]
     t["follow"]["position_order"] = ["rostrum", "blowholes", "fluke_notch"]
     m = merged(t)
     assert [p["id"] for p in m["follow"]["parts"]] == ["rostrum", "blowholes", "fluke_notch", "approximate", "other"]
     assert m["follow"]["parts"][0]["color"] == "#123456" and m["follow"]["position_order"][-1] == "approximate"
-    assert check_template(m, {})["follow"]["position_order"] == ["rostrum", "blowholes", "fluke_notch", "approximate"]
+    assert check_template(m, {})["follow"]["position_order"] == ["rostrum", "blowholes", "approximate"]      # the fluke notch no longer gives a position
 
 
 def test_geometry(tmp_path):

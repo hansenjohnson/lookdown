@@ -20,9 +20,10 @@ import numpy as np
 from . import importers, media
 from .config import read_json, write_json
 from .importers import dji_srt
+from .media import SHARED_DIR
 
 VERSION = 2                 # 2: vessel tracks are recognized (files read before as "other" are read again)
-SKIP_DIRS = {"_scratch", "__MACOSX", "$RECYCLE.BIN", "System Volume Information", "node_modules"}
+SKIP_DIRS = {"_scratch", "__MACOSX", "$RECYCLE.BIN", "System Volume Information", "node_modules", SHARED_DIR}       # SHARED_DIR: playback copies
 LOG_TYPES = {".csv", ".txt", ".tsv"}
 WANTED = media.VIDEO_TYPES | LOG_TYPES | {".srt", ".lrf"}
 TRACK_S = 10.0          # seconds between the positions kept for a log or SRT

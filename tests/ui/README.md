@@ -12,6 +12,8 @@ drawing tools, the timeline, the maps, the folder pickers and the files saved.
 | `thermal.py` | A Mavic 3TA flight: its clip's thermal video, RGB \| Thermal, measuring on the thermal video, and the thermal camera in Setup. |
 | `saving_units.py` | The page's own folder picker (with New folder…), each table, Export…, and the units of distance. |
 | `native_dialogs.py` | The computer's own Save and folder dialogs, with a stand-in for zenity (Linux only). |
+| `team.py` | Working as a team: sharing a copy of the project, publishing and assigning, an analyst joining, annotating and being copied, the lead's status, Metrics › Project and everyone's tables. Runs last. |
+| `markup.py` | Annotate › Markup: a point, a path and a polygon drawn, a flag resolved, lengths and areas, the timeline lane, Project › Markup and markup.csv. |
 
 ## Running them
 

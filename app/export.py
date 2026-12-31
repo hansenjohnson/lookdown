@@ -22,6 +22,7 @@ from .annotations import GRADES, LANDMARKS, stations
 
 README = """{name} export of {flight}
 Made {made} with {app} {version}.
+Status of the flight's annotations: {status}.
 Chosen to export: {chosen}. Files of the parts not chosen aren't in this folder.
 
 Times are UTC (ISO 8601, Z) unless a column says local. Lengths are meters, areas square meters, volumes cubic meters,
@@ -33,13 +34,15 @@ follows/
   steps.csv          one row per step of every follow
   step_points.csv    every point marked at every step, in pixels and on the water
   behaviors.csv      every behavior, with the step it belongs to
+markup.csv           one row per markup (points, paths, polygons and remarks): category, text, time, its points in pixels
+                     and on the water, a path's length or a polygon's area, open or resolved, and warnings. Not part of metrics.
 vessel.csv           the survey vessel along the flight, every second: its position and uncertainty, the drone's, and the
                      measures between them (distance along the surface, bearings, speed, course over ground)
 measurements/
   measurements.csv   one row per measurement: lengths, landmarks, body condition, quality grades, camera; widths by percent
   widths.csv         every width (or height, from the side) of every body condition measurement: total, and each side
   points.csv         every point of every measurement (midline, landmarks, width ends), in pixels and on the water
-  averages.csv       per animal and kind (body condition: also per view and length), averaged; each measure leaves out measurements with a grade of {worst} or poorer
+  averages.csv       per animal and kind (body condition: also per view and length), averaged; each measure leaves out measurements graded {worst} (or worse, 3) in a category it relies on
                      that bears on it (which grades bear on which measures: grade_use in settings.json)
   calibration.csv    per calibration object: measured against known length
   images.csv         the pictures, with what other programs ask for: altitude, focal length, pixel size
@@ -93,6 +96,7 @@ PARTS = [("steps", "Follow steps", "follows/steps.csv, follows/step_points.csv")
          ("metrics", "Metrics", "follows/follows.csv, measurements/averages.csv, measurements/calibration.csv"),
          ("measurements", "Measurements", "measurements/measurements.csv, widths.csv, points.csv"),
          ("images", "Measurement images", "measurements/images/, measurements/images.csv"),
+         ("markup", "Markup", "markup.csv"),
          ("vessel", "Vessel", "vessel.csv"),
          ("all", "All annotations", "all_annotations.csv"),
          ("frames", "Frame table", "frames.csv")]
@@ -117,7 +121,7 @@ def frame_table(F, step: float = 1.0) -> str:
             m = k * step - s["utc0"]
             x = F.pose(c, m)
             at = datetime.fromtimestamp(round(k * step, 3), timezone.utc)
-            row = [at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", (at + timedelta(hours=F.rec["tz_h"])).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            row = [at.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", (at + timedelta(hours=F.local_h)).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
                    round(s["sigma_s"], 2), round(F.sync["log"]["sigma_s"], 2) if F.log else "", F.rec["name"], c["name"], c["path"], int(m * fps + 1e-3), round(m, 3)]
             if x["position"]:
                 row += [f"{x['lat']:.7f}", f"{x['lon']:.7f}", round(x["height"], 2), F.height_source, round(x["heading"], 1),
@@ -159,6 +163,10 @@ def export(P, F, store, frames, folder: Path | None = None, progress=None, paren
         _w(out / "follows" / "behaviors.csv", metrics.BEHAVIOR_COLUMNS, metrics.behavior_csv(F, behs))
     if F.vessel and "vessel" in want:
         _w(out / "vessel.csv", vessel.CSV_COLUMNS, vessel.csv_rows(F))
+    if "markup" in want:
+        from . import markup
+        _w(out / "markup.csv", markup.COLUMNS, markup.rows(F, markup.compute_all(F, store), t, {a["id"]: a for a in store.data["animals"]},
+                                                        lambda u: metrics.when(u, F.local_h)))
     if "frames" in want:
         (out / "frames.csv").write_text(frame_table(F), encoding="utf-8")
     # ---------------- measurements
@@ -207,13 +215,16 @@ def export(P, F, store, frames, folder: Path | None = None, progress=None, paren
              c["error_pct"]["sd"]] for c in summ["calibration"]])
     if "all" in want:
         _w(out / "all_annotations.csv", metrics.LOG_COLUMNS, metrics.log_rows(F, rows, behs, items, animals, t))
+    st = store.status()
     (out / "settings.json").write_text(json.dumps({"app": branding.NAME, "version": __version__, "made_utc": made.isoformat(),
-                                                   "flight": F.rec["name"], "platform": F.profile.get("name"), "tz_h": F.rec["tz_h"],
-                                                   "measure": t["measure"], "follow": t["follow"],
+                                                   "status": {k: st[k] for k in ("state", "name", "by", "at")},
+                                                   "flight": F.rec["name"], "metadata": P.meta_values(F.rec["id"]) if hasattr(P, "meta_values") else {}, "platform": F.profile.get("name"), "tz_h": F.rec["tz_h"], "local_tz_h": F.local_h,
+                                                   "measure": t["measure"], "follow": t["follow"], "markup": t["markup"],
                                                    "speed_window_s": metrics.SPEED_WINDOW_S}, indent=2), encoding="utf-8")
     (out / "README.txt").write_text(README.format(name=branding.NAME, flight=F.rec["name"], made=made.strftime("%Y-%m-%d %H:%M UTC"),
                                                   app=branding.NAME, version=__version__, worst=summ["exclude_grade"] or "–",
-                                                  chosen=", ".join(n for i, n, _ in PARTS if i in want)), encoding="utf-8")
+                                                  chosen=", ".join(n for i, n, _ in PARTS if i in want),
+                                                  status=st["name"] + (f" (marked by {st['by']}, {st['at']})" if st["by"] else "")), encoding="utf-8")
     return out
 
 
@@ -270,7 +281,7 @@ def measure_row(F, m, t, animals, catalog, clean, annotated, worst, pcts) -> lis
     bc = m["type"] == "body_condition"
     return [m["id"], m["kind"], m["type"], m.get("object") or m.get("name") or "", animals.get(m.get("animal"), "") if m.get("animal") else "",
             catalog.get(m.get("animal"), "") if m.get("animal") else "", when(m["utc"]),
-            metrics.when(m["utc"], F.rec["tz_h"]).replace("T", " ") if m["utc"] else "", clip["name"], clip["path"], m["frame"],
+            metrics.when(m["utc"], F.local_h).replace("T", " ") if m["utc"] else "", clip["name"], clip["path"], m["frame"],
             round(m["media_s"], 4), clean, annotated, _f(c.get("altitude_m"), 3), c["focal_length_mm"], c["pixel_size_mm"],
             c["image_width_px"], c["image_height_px"], _f(c.get("lat"), 8), _f(c.get("lon"), 8), _f(c.get("heading_deg"), 2),
             _f(c.get("pitch_deg"), 2), _f(c.get("roll_deg"), 2), _f(c.get("off_nadir_deg"), 2), _f(c.get("cm_per_px"), 4), c["height_source"],

@@ -39,7 +39,9 @@ export class Viewer {
     this.clip = clip;
     if (!clip) { this.video.removeAttribute('src'); this.bitmap = this.pose = null; return this.draw(); }
     if (!same) { this.bitmap = null; this.view = null; this.video.removeAttribute('src'); }
-    if (clip.play.ready && !this.video.getAttribute('src')) this.video.src = `/api/clip/${clip.id}/video`;
+    // the file played is named in the address, so a new copy (made, or made again) is loaded afresh, not read on from the old one
+    const url = `/api/clip/${clip.id}/video?v=${encodeURIComponent(clip.play.src || '')}`;
+    if (clip.play.ready && this.video.getAttribute('src') !== url) this.video.src = url;
     return this.seek(t, quiet);
   }
 
@@ -187,7 +189,7 @@ export class Viewer {
     };
     c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
     c.addEventListener('pointerleave', () => this.on.cursor(null));
-    c.addEventListener('dblclick', () => { if (!this.tool) this.fit(); });
+    c.addEventListener('dblclick', () => { if (!this.tool) this.fit(); else this.on.dbl?.(); });
   }
 
   // ---------------------------------------------------------------- drawing

@@ -233,3 +233,44 @@ tr.picked td { box-shadow:inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--acce
 a.button { display:inline-block; text-decoration:none; background:var(--panel); border:1px solid var(--line); border-radius:5px; padding:.3em .75em; color:inherit; }
 a.button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
 .update-notes { max-height:14em; margin:6px 0; }
+/* a flight's status */
+.tag.status-not_started { background:#eef0f2; color:#5a6570; } .tag.status-in_progress { background:#e6f1fb; color:#1f5f8b; }
+.tag.status-complete { background:#e3f4e8; color:#22703a; } .tag.status-nothing { background:#f1edf7; color:#5b4785; }
+select.status-menu { font-size:12px; padding:1px 4px; border-radius:10px; margin-left:8px; border:1px solid var(--line); }
+select.status-menu.status-complete { background:#e3f4e8; color:#22703a; } select.status-menu.status-nothing { background:#f1edf7; color:#5b4785; }
+select.status-menu.status-in_progress { background:#e6f1fb; color:#1f5f8b; }
+/* Setup › Flight › Ready to analyze */
+.ready-list td.mark { width:1.4em; text-align:center; font-weight:700; } .ready-ok td.mark { color:#22703a; } .ready-warn td.mark { color:#a86400; }
+.ready-missing td.mark { color:var(--alert); } .ready-na td.mark { color:var(--muted); }
+
+/* a team: an analyst's last copy to the team folder, in the top bar */
+.syncnote { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.syncnote.bad { color: var(--alert); }
+#assignments input[type=text] { width: 100%; min-width: 8em; }
+/* the flight's readiness (Setup › Review), in the top bar */
+.readytag { margin-left: 8px; font-size: 12px; padding: 2px 9px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted); white-space: nowrap; cursor: pointer; }
+.readytag.good { color: var(--ok); border-color: var(--ok); background: #e9f7ef; }
+.readytag.fair { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+/* "Details" folds for the longer explanations on Setup's pages */
+details.more { margin: 4px 0 10px; color: var(--muted); font-size: 13px; }
+details.more > summary { cursor: pointer; font-size: 12px; color: var(--accent); width: max-content; }
+details.more p { margin: 6px 0; }
+/* Metrics › Project: what opens under a flight's row */
+tr.pm-detail > td { background: var(--panel2); padding: 8px 10px; }
+table.pm-sub { width: 100%; margin: 4px 0 8px; font-size: 12px; }
+table.pm-sub th { text-align: left; font-weight: 600; color: var(--muted); }
+table.pm-sub tr.muted td { color: var(--muted); }
+svg.lock { margin-left: 4px; vertical-align: -1px; opacity: .75; }
+.locknote svg.lock { margin: 0 2px 0 0; }
+select.status-menu.viewing { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
+/* Annotate › Markup: the categories, as chips in their colors */
+.mkchips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.mkstep { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: var(--muted); }
+.mkstep.on { color: var(--text); }
+.mkn { display: inline-grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; border: 1px solid currentColor; font-size: 11px; font-weight: 600; }
+.mkstep.on .mkn { background: var(--accent); border-color: var(--accent); color: #fff; }
+table.saves td { padding: 2px 6px 2px 0; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; }
+/* the subtabs stay at the top of the pane while its page scrolls */
+#side-body > .subtabs { position:sticky; top:-12px; z-index:6; background:var(--panel); margin:-12px -12px 12px; padding:12px 12px 8px; }
+#side-body:has(> .subtabs) .guide-toc { top:44px; }

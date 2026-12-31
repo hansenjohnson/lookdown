@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import os
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 import av
 import numpy as np
 
+from . import __version__, branding
 from .config import cache_dir
 
 log = logging.getLogger("app.media")
@@ -72,7 +74,7 @@ class FrameSource:
     """Exact frames from one video. Frame 0 is the first; its media time is 0."""
 
     def __init__(self, path: Path):
-        self.path, self.lock = path, threading.Lock()
+        self.path, self.lock, self.closed = path, threading.Lock(), False
         self.c = _open(path)
         self.s = _stream(self.c)
         self.s.codec_context.thread_type = "AUTO"
@@ -110,7 +112,16 @@ class FrameSource:
         t = int(self.pts[0]) + (media_s + 1e-4) / float(self.tb)
         return int(np.clip(np.searchsorted(self.pts, t, side="right") - 1, 0, len(self.pts) - 1))
 
+    def _reopen(self):
+        """Open the video again, if the pool closed it (to keep few open) while another request still had it."""
+        if self.closed:
+            self.c = _open(self.path)
+            self.s = _stream(self.c)
+            self.s.codec_context.thread_type = "AUTO"
+            self.dec, self.at, self.closed = None, -1, False
+
     def _decode(self, n: int):
+        self._reopen()
         want = int(self.pts[n])
         slack = max(1, int(np.median(np.diff(self.pts[:50]))) // 2) if len(self.pts) > 1 else 1
         for attempt in range(2):
@@ -161,7 +172,9 @@ class FrameSource:
 
     def close(self):
         with self.lock:
-            self.c.close()
+            if not self.closed:
+                self.c.close()
+                self.closed, self.dec = True, None
 
 
 class FramePool:
@@ -199,23 +212,73 @@ def proxy_path(src: Path) -> Path:
     return d / f"{src.stem}_{h}.mp4"
 
 
-def make_proxy(src: Path, dest: Path, progress, stop: threading.Event) -> None:
+# Playback copies kept with the raw data (Project › Current › Make playback copies, or python -m app prepare): in this folder
+# at the data folder's top, mirroring the videos' paths, so every project and computer using the drive finds them.
+SHARED_DIR = f"{branding.SLUG}-playback"
+SHARED_WIDTH = 1920
+
+
+def shared_path(root: Path, rel: str) -> Path:
+    """Where the shared playback copy of the video at `rel` (in the data folder `root`) goes: its own name, plus .mp4."""
+    p = Path(rel)
+    return root / SHARED_DIR / p.parent / (p.name + ".mp4")
+
+
+def shared_copy(root: Path, rel: str, src: Path) -> Path | None:
+    """The shared playback copy of a video, if there is one made from this very file (its size and length, written beside
+    the copy when it was made and checked)."""
+    dest = shared_path(root, rel)
+    try:
+        info = json.loads(dest.with_suffix(".json").read_text(encoding="utf-8"))
+        return dest if dest.is_file() and info.get("source_bytes") == src.stat().st_size else None
+    except (OSError, ValueError):
+        return None
+
+
+def needs_copy(info: dict) -> bool:
+    """Whether a video (its probe) needs a copy to play in the browser: too big, or a codec or depth it can't play."""
+    return not (info["codec"] in PLAYS_IN_BROWSER and info["width"] <= 1920 and "10" not in info["pix_fmt"])
+
+
+def make_shared(root: Path, rel: str, progress, stop: threading.Event) -> Path:
+    """Make the shared playback copy of one video, check that it lines up with the original (its length and frames), and
+    write what it was made from beside it. A copy that doesn't line up is not kept."""
+    src = root / rel
+    dest = shared_path(root, rel)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    make_proxy(src, dest, progress, stop, width=SHARED_WIDTH, preset="veryfast")
+    a, b = probe(src), probe(dest)
+    frame = b["fps"][1] / b["fps"][0]
+    if abs(a["duration"] - b["duration"]) > 1.5 * frame or abs(a["frames"] - b["frames"]) > 1:
+        dest.unlink(missing_ok=True)
+        raise MediaProblem(f"The copy of {src.name} doesn't line up with it ({b['frames']} frames, {b['duration']:.2f} s against "
+                           f"{a['frames']} and {a['duration']:.2f} s), so it wasn't kept.")
+    side = dest.with_suffix(".json")
+    tmp = side.with_suffix(".json.part")
+    tmp.write_text(json.dumps({"source": Path(rel).as_posix(), "source_bytes": src.stat().st_size, "frames": a["frames"],
+                               "duration": a["duration"], "width": b["width"], "height": b["height"], "app": branding.NAME,
+                               "version": __version__}, indent=1), encoding="utf-8")
+    os.replace(tmp, side)
+    return dest
+
+
+def make_proxy(src: Path, dest: Path, progress, stop: threading.Event, width: int = PROXY_WIDTH, preset: str = "superfast") -> None:
     """A small H.264 copy for playing. Frame times are kept exactly, so it lines up with the original."""
-    tmp = dest.with_suffix(".part")
+    tmp = dest.with_name(dest.name + ".part")
     try:
         with _open(src) as c, av.open(str(tmp), "w", format="mp4", options={"movflags": "faststart"}) as out:
             s = _stream(c)
             s.codec_context.thread_type = "AUTO"
             s.codec_context.thread_count = max(2, (os.cpu_count() or 4) // 2)       # runs in the background: leave room for stepping
             total = s.frames or 1
-            w = min(PROXY_WIDTH, s.codec_context.width)
+            w = min(width, s.codec_context.width)
             h = round(s.codec_context.height * w / s.codec_context.width / 2) * 2
             o = out.add_stream("libx264", rate=s.average_rate)
             o.time_base = s.time_base
             o.codec_context.width, o.codec_context.height, o.codec_context.pix_fmt = w, h, "yuv420p"
             o.codec_context.time_base = s.time_base
             # only for playing (paused frames come from the original): made quickly, and light for the browser to decode
-            o.codec_context.options = {"preset": "superfast", "tune": "fastdecode", "crf": "23", "g": "30", "bf": "0",
+            o.codec_context.options = {"preset": preset, "tune": "fastdecode", "crf": "23", "g": "30", "bf": "0",
                                        "threads": str(max(2, (os.cpu_count() or 4) // 2))}
             first = None
             for i, fr in enumerate(c.decode(s)):

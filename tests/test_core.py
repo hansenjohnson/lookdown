@@ -342,3 +342,15 @@ def test_the_desktop_icon(tmp_path, monkeypatch):
     assert not shortcut.installed()
     shortcut.MARKER.write_text(shortcut._made_for())
     assert shortcut.installed() and shortcut.main(if_needed=True) == 0
+
+
+def test_a_closed_frame_source_opens_again(tmp_path, make_video):
+    """The pool closes the oldest video to keep few open; a request that still has it reads it again, not an error."""
+    from app import media
+    v = make_video(tmp_path / "a.mp4", n=30, fps=30, size=(320, 180))
+    s = media.FrameSource(v)
+    s.image(3)
+    s.close()
+    assert s.image(10)[:2] == b"\xff\xd8" and s.closed is False
+    s.close()
+    s.close()                              # twice is fine

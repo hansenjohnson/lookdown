@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import re
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from . import __version__, annotations, assist, branding, clips, config, diag, measure, media, metrics, motion, native, timesync, vessel
+from . import __version__, annotations, assist, branding, clips, config, diag, markup, measure, media, metrics, motion, native, projectmetrics, review, team, timesync, vessel
 from .annotations import AnnotationError
 from .export import PARTS as EXPORT_PARTS
 from .flight import PLATFORMS, thermal_view
@@ -26,6 +27,13 @@ from .project import Project, ProjectError, list_folder, list_projects, make_fol
 
 log = logging.getLogger("app.server")
 WEB = Path(__file__).parent / "web"
+# changes to a flight's annotations: refused while the flight is marked complete or nothing to annotate
+EDITS = re.compile(r"^/api/flight/[^/]+/(animals|follows|behaviors|measurements)(/|$)")
+# markup can be added to a flight marked complete (it changes no result), but not to an analyst's copy or with too old a version
+MARKUPS = re.compile(r"^/api/flight/[^/]+/markups(/|$)")
+# what only the lead changes in a team: the flights and their setup, and the annotation definitions (an analyst's are the
+# lead's, as published)
+SETUP = re.compile(r"^/api/(scan|flights|project/(template|ignored|flight-list)|flight/[^/]+(/(clips/[^/]+|reload|motion|review|horizon(/\d+)?))?|clip/[^/]+/anchor)$")
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -117,6 +125,10 @@ class App:
         self.exporter = ThreadPoolExecutor(1)          # clips, one at a time
         self.jobs: dict[str, dict] = {}
         self.stop = threading.Event()
+        self.sync: team.Sync | None = None       # an analyst's copying to the team folder
+        self.team_note: dict | None = None
+        self.seen_flight = None
+        self.viewing: dict[str, dict] = {}       # the lead looking at an analyst's copied annotations, by flight
 
     async def run(self, f, *a):
         return await asyncio.get_running_loop().run_in_executor(self.work, f, *a)
@@ -149,26 +161,102 @@ class App:
                           **({"thermal": {**c["thermal"], "missing": not p.path(c["thermal"]["path"]).is_file(),
                                           "play": self.play_state(p, thermal_view(c))}} if c.get("thermal") else {})} for c in f["clips"]]
                 job = self.jobs.get("motion:" + f["id"])
-                fl.append({**f, "clips": clips, "resolved": s, "start_utc": p.rough_start(f), "motion_job": job and {k: job[k] for k in ("progress", "error", "clip") if k in job}})
+                fl.append({**f, "clips": clips, "resolved": s, "reviewed": review.review_state(f), "published": team.publish_state(f), "round": p.rounds.get(f["id"], 1), "local_h": f["tz_h"] if f.get("local_tz_h") is None else f["local_tz_h"], "status": {k: v for k, v in self.flight_status_of(p, f["id"]).items() if k != "history"},
+                           "viewing": ({k: self.viewing[f["id"]][k] for k in ("assignment", "analyst", "round", "synced_at")} if f["id"] in self.viewing else None), "start_utc": p.rough_start(f), "motion_job": job and {k: job[k] for k in ("progress", "error", "clip", "queued") if k in job}})
+            pj = self.jobs.get("prepare")
+            out["prepare"] = pj and {k: v for k, v in pj.items() if k != "stop"}
             out["project"] = {"id": p.data["id"], "name": p.data["name"], "template": p.data["template"], "folder": str(p.folder),
-                              "data_root": str(p.root) if p.has_root else None, "root_missing": not p.root.is_dir(), "flights": fl, "ignored": p.data.get("ignored", [])}
+                              "data_root": str(p.root) if p.has_root else None, "root_missing": not p.root.is_dir(), "flights": fl, "ignored": p.data.get("ignored", []),
+                              "team": self.team_state(p)}
         return out
 
     def play_source(self, p: Project, c: dict) -> Path | None:
-        """What the browser plays: the drone's own small copy, the original if it's small, or our copy."""
+        """What the browser plays: the drone's own small copy, the original if it's small, a playback copy kept with the
+        raw data (made for every project that uses the drive), or this computer's own copy."""
         if c.get("proxy") and p.path(c["proxy"]).is_file():
             return p.path(c["proxy"])
         src = p.path(c["path"])
         if not src.is_file():
             return None
-        if c["media"]["codec"] in media.PLAYS_IN_BROWSER and c["media"]["width"] <= 1920 and "10" not in c["media"]["pix_fmt"]:
+        if not media.needs_copy(c["media"]):
             return src
+        shared = media.shared_copy(p.root, c["path"], src)
+        if shared:
+            return shared
         made = media.proxy_path(src)
         return made if made.is_file() else None
 
+    # ------------------------------------------------------------ playback copies kept with the raw data
+    def prepare_todo(self, p: Project, fids=None) -> list[tuple[dict, dict]]:
+        """The videos of these flights (all, by default) that need a playback copy and have none kept with the raw data."""
+        out = []
+        for f in p.data["flights"]:
+            if fids and f["id"] not in fids:
+                continue
+            for c in f["clips"]:
+                for v in ([c, thermal_view(c)] if c.get("thermal") else [c]):
+                    src = p.path(v["path"])
+                    if (v.get("proxy") and p.path(v["proxy"]).is_file()) or not src.is_file() or not media.needs_copy(v["media"]):
+                        continue
+                    if not media.shared_copy(p.root, v["path"], src):
+                        out.append((f, v))
+        return out
+
+    async def prepare(self, req):
+        """Make playback copies of the project's videos (or some flights'), kept with the raw data in the data folder, one
+        after another in the background. Ones already there are skipped; it can be stopped and started again."""
+        p = self.need()
+        b = await req.json()
+        if "prepare" in self.jobs and not self.jobs["prepare"].get("done"):
+            return await self.changed()
+        todo = await self.run(self.prepare_todo, p, b.get("flights"))
+        if not todo:
+            raise ProjectError("Every video that needs a playback copy has one kept with the raw data.")
+        if not os.access(p.root, os.W_OK):
+            raise ProjectError(f"The data folder ({p.root}) can't be written to, so playback copies can't be kept there.")
+        stop = threading.Event()
+        job = self.jobs["prepare"] = {"done": False, "total": len(todo), "made": 0, "progress": 0.0, "current": "", "errors": [], "stop": stop}
+
+        def work():
+            for i, (f, v) in enumerate(todo):
+                if stop.is_set() or self.stop.is_set():
+                    break
+                job["current"] = f"{f['name']} · {v['name']}"
+                try:
+                    media.make_shared(p.root, v["path"], lambda x: job.update(progress=(i + x) / len(todo)), stop)
+                    job["made"] += 1
+                except InterruptedError:
+                    break
+                except Exception as e:
+                    log.exception("shared playback copy of %s", v["path"])
+                    job["errors"].append(f"{v['name']}: {e}")
+            job.update(done=True, current="", progress=1.0, stopped=stop.is_set())
+        self.encoder.submit(work)
+        return await self.changed()
+
+    async def prepare_count(self, req):
+        """How many of the project's videos still need a playback copy kept with the raw data."""
+        p = self.need()
+        todo = await self.run(self.prepare_todo, p, None)
+        return reply({"todo": len(todo), "names": [f"{f['name']} · {v['name']}" for f, v in todo], "folder": str(p.root / media.SHARED_DIR),
+                      "there": (p.root / media.SHARED_DIR).is_dir(), "writable": p.root.is_dir() and os.access(p.root, os.W_OK)})
+
+    async def prepare_stop(self, req):
+        j = self.jobs.get("prepare")
+        if j:
+            j["stop"].set()
+        return await self.changed()
+
     def play_state(self, p, c) -> dict:
-        if self.play_source(p, c):
-            return {"ready": True}
+        src = self.play_source(p, c)
+        if src:
+            # which file plays, so the page loads it afresh when that changes (a copy made, or made again) rather than
+            # going on reading a file that was replaced under it
+            try:
+                tag = f"{src.name}-{src.stat().st_size}-{src.stat().st_mtime_ns}"
+            except OSError:
+                tag = src.name
+            return {"ready": True, "src": tag}
         j = self.jobs.get(c["id"])
         return {"ready": False, "progress": j["progress"] if j else None, "error": j.get("error") if j else None}
 
@@ -188,6 +276,12 @@ class App:
         return reply({"path": await self.run(make_folder, b.get("parent"), b.get("name"))})
 
     def _open(self, p: Project):
+        if self.project and self.project.analyst and self.sync:
+            self.sync.run()                 # closing (or opening another): the last changes go to the team folder
+        self.sync = team.Sync(p) if p and p.analyst else None
+        self.team_note = team.refresh(p) if p and p.analyst else None
+        self.seen_flight = None
+        self.viewing = {}
         self.stop.set()
         self.stop = threading.Event()
         self.jobs.clear()
@@ -202,19 +296,19 @@ class App:
         root = Path(str(b.get("data_root") or "")).expanduser()
         if not str(b.get("data_root") or "").strip() or not root.is_absolute():
             raise ProjectError("Choose the data folder: where the videos and logs are.")
-        self._open(await self.run(Project.new, b.get("name", ""), root))
+        await self.run(self._open, await self.run(Project.new, b.get("name", ""), root))
         # offered again next time on this computer
         await self.run(config.save_settings, {"last_data_root": str(root), "last_project": str(self.project.folder)})
         return await self.changed()
 
     async def open(self, req):
         p = await self.run(Project.load, Path((await req.json())["folder"]).expanduser())
-        self._open(p)
+        await self.run(self._open, p)
         await self.run(config.save_settings, {"last_project": str(p.folder)})
         return await self.changed()
 
     async def close(self, req):
-        self._open(None)
+        await self.run(self._open, None)
         await self.run(config.save_settings, {"last_project": None})
         return await self.changed()
 
@@ -398,11 +492,16 @@ class App:
     async def motion(self, req):
         """Match the log to the picture's movement, in the background. Clips are read once and the result kept."""
         p = self.need()
-        fid = req.match_info["id"]
+        await self.run(self.start_motion, p, req.match_info["id"])
+        return await self.changed()
+
+    def start_motion(self, p, fid: str, queued: bool = False) -> bool:
+        """Queue one flight's match of its log to the picture's movement (one at a time, in the background). False if it is
+        already queued or running; ProjectError if it can't be done."""
         f = p.flight(fid)
         key = "motion:" + fid
         if key in self.jobs and not self.jobs[key].get("error"):
-            return await self.changed()
+            return False
         if not f.log:
             raise ProjectError("This flight has no log to match.")
         guess = f.motion_guess()
@@ -419,10 +518,13 @@ class App:
             todo.append((c, start, src))
         if not todo:
             raise ProjectError("No clip of this flight overlaps its log, or the videos aren't there.")
-        job = self.jobs[key] = {"progress": 0.0, "clip": todo[0][0]["name"]}
+        job = self.jobs[key] = {"progress": 0.0, "clip": todo[0][0]["name"], "queued": queued}
         stop, total = self.stop, sum(c["media"]["duration"] for c, _, _ in todo)
 
         def work():
+            if self.jobs.get(key) is not job:          # taken off the queue (Stop) before its turn
+                return
+            job["queued"] = False
             try:
                 got, done, res = [], 0.0, None
                 for c, start, src in todo:
@@ -449,6 +551,80 @@ class App:
                 log.exception("motion match for %s", fid)
                 job["error"] = str(e) or type(e).__name__
         self.analysis.submit(work)
+        return True
+
+    async def project_motion(self, req):
+        """Batch processing: match every flight's log to the picture's movement, one flight after another. GET: how many
+        are matched, waiting, or can't be; POST queues those not matched yet (or every one, with redo); DELETE takes the
+        waiting ones off the queue (the one being read finishes)."""
+        p = self.need()
+        if req.method == "DELETE":
+            for k in [k for k, j in self.jobs.items() if k.startswith("motion:") and j.get("queued")]:
+                del self.jobs[k]
+            return await self.changed()
+        if req.method == "GET":
+            return reply(await self.run(self.motion_overview, p))
+        b = await req.json()
+        started, skipped = 0, []
+        for rec in p.data["flights"]:
+            m = rec.get("motion")
+            if m and m.get("ok") and not b.get("redo"):
+                continue
+            try:
+                if await self.run(self.start_motion, p, rec["id"], True):
+                    started += 1
+            except ProjectError as e:
+                skipped.append(f"{rec['name']}: {e}")
+        return reply({"started": started, "skipped": skipped, "state": await self.run(self.state, WANT.get())})
+
+    def motion_overview(self, p) -> dict:
+        rows = []
+        for rec in p.data["flights"]:
+            j, m = self.jobs.get("motion:" + rec["id"]), rec.get("motion")
+            state = ("error" if j.get("error") else "queued" if j.get("queued") else "running") if j else \
+                ("matched" if m and m.get("ok") else "failed" if m else "not_matched")
+            rows.append({"id": rec["id"], "name": rec["name"], "state": state, "log": bool(rec.get("log")),
+                         "sigma_s": m.get("sigma_s") if m else None, "why": (j or {}).get("error") or (m or {}).get("why"),
+                         "progress": (j or {}).get("progress"), "clip": (j or {}).get("clip")})
+        n = {}
+        for r in rows:
+            n[r["state"]] = n.get(r["state"], 0) + 1
+        return {"flights": rows, "counts": n}
+
+    async def horizon_mark(self, req):
+        """Fit to horizon: add a mark (points along the real horizon on a frame), take one away (DELETE with its number), or
+        all of them (DELETE); the flight's pitch and roll correction is worked out again from those left."""
+        p = self.need()
+        fid = req.match_info["id"]
+        rec = p.record(fid)
+        marks = list((rec.get("attitude") or {}).get("marks") or [])
+        if req.method == "POST":
+            b = await req.json()
+            f = p.flight(fid)
+            c = f.clip(b.get("clip"))
+            if not c:
+                raise ProjectError("That clip isn't in this flight.")
+            pts = b.get("pts") or []
+            if not isinstance(pts, list) or not 2 <= len(pts) <= 20:
+                raise ProjectError("Mark at least two points along the horizon.")
+            pts = [[round(float(x), 2), round(float(y), 2)] for x, y in pts]
+            if not (await self.run(f.pose, c, float(b["media_s"]), True)).get("position"):
+                raise ProjectError("The log has no camera position at this moment, so the horizon can't be fitted here.")
+            marks.append({"clip": c["id"], "frame": int(b.get("frame") or 0), "media_s": round(float(b["media_s"]), 6), "pts": pts})
+        elif "i" in req.match_info:
+            i = int(req.match_info["i"])
+            if not 0 <= i < len(marks):
+                raise ProjectError("That mark isn't there any more.")
+            marks.pop(i)
+        else:
+            marks = []
+
+        def work():
+            from . import horizon
+            got = horizon.fit(p.flight(fid), marks) if marks else None
+            rec["attitude"] = {**got, "marks": marks} if got else None
+            p.save()
+        await self.run(work)
         return await self.changed()
 
     async def unmotion(self, req):
@@ -480,7 +656,7 @@ class App:
                 raise ProjectError("This clip has no creation time or SRT, so the date isn't known.")
             t = float(b["t"])
             try:
-                utc, tz = timesync.read_clock(str(b["reading"]), start + t, f.rec["tz_h"])
+                utc, tz = timesync.read_clock(str(b["reading"]), start + t, f.local_h)
             except ValueError as e:
                 raise ProjectError(str(e)) from None
             c["anchor"] = {"media_s": t, "utc": utc, "reading": str(b["reading"]).strip(), "tz_h": tz}
@@ -499,7 +675,16 @@ class App:
     def _flight(self, req):
         p = self.need()
         fid = req.match_info["id"]
-        return p, p.flight(fid), p.store(fid)
+        v = self.viewing.get(fid)
+        if v:                   # the lead looking at an analyst's annotations: read only
+            if req.method != "GET" and (EDITS.match(req.path) or MARKUPS.match(req.path) or req.path.endswith("/status")):
+                raise AnnotationError(f"These are {v['analyst']}’s annotations (round {v['round']}), shown read only. "
+                                      "Choose Your annotations (beside the flight’s status, at the top) to change your own.")
+            return p, p.flight(fid), self.copy_store(v)
+        s = p.store(fid)
+        if req.method != "GET" and EDITS.match(req.path) and s.closed():
+            raise AnnotationError(f"This flight is marked {s.status()['name'].lower()}. Reopen it (the status beside its name, at the top) to change it.")
+        return p, p.flight(fid), s
 
     def _clips(self, f):
         return {c["id"]: c for c in f.all_clips()}
@@ -516,7 +701,8 @@ class App:
         animals = {a["id"]: a["label"] for a in s.data["animals"]}
         return {"animals": s.data["animals"], "follows": metrics.follow_times(f, s, animals),
                 "steps": metrics.step_rows(f, s, t, animals), "behaviors": metrics.behavior_rows(f, s, t, animals),
-                "measurements": measure.compute_all(f, s, t), "proposers": sorted(assist.PROPOSERS)}
+                "measurements": measure.compute_all(f, s, t), "markups": markup.compute_all(f, s), "labels": s.data.get("labels") or {},
+                "proposers": sorted(assist.PROPOSERS)}
 
     async def _then_all(self, req, work):
         """Do one change to a flight's annotations, then send everything back."""
@@ -533,6 +719,73 @@ class App:
     def _locked(s, fn, *a):
         with s.lock:
             return fn(*a)
+
+    async def flight_status(self, req):
+        """Mark the flight complete or nothing to annotate, or reopen it. Marking it complete first lists what looks
+        unfinished (an open follow, an ungraded measurement…); `confirm` marks it anyway."""
+        p, f, s = self._flight(req)
+        b = await req.json()
+        state, who = b.get("state"), self._who(b)
+
+        def go():
+            if state == "complete" and not b.get("confirm"):
+                left = self._unfinished(p, f, s.frozen())
+                if left:
+                    return {"unfinished": left}
+            with s.lock:
+                s.set_status(state, who)
+            return {"status": s.status()}
+        out = await self.run(go)
+        if "status" in out:
+            await self.after_status(p, req.match_info["id"])
+        return reply(out)
+
+    async def readiness(self, req):
+        """Setup › Review: the flight's setup, checked (review.checklist), and whether it was reviewed."""
+        p, f, s = self._flight(req)
+        s = s.frozen()
+        items = await self.run(review.checklist, p, f, s, p.data["template"])
+        return reply({"items": items, "reviewed": review.review_state(p.record(f.rec["id"]))})
+
+    async def mark_reviewed(self, req):
+        """Mark the flight's setup reviewed (or not): who, when, and a fingerprint of the setup as it is."""
+        p = self.need()
+        fid, b = req.match_info["id"], await req.json()
+        who = self._who(b) if b.get("reviewed", True) else ""
+        rec = p.record(fid)
+
+        def go():
+            review.mark(rec, who, bool(b.get("reviewed", True)))
+            p.save()
+        await self.run(go)
+        return await self.changed()
+
+    async def after_status(self, p, fid):
+        """In a team, a flight marked complete (or reopened) is copied to the team folder straight away."""
+        if p.analyst:
+            await self.sync_now(p)
+
+    def _unfinished(self, p, f, s) -> list[str]:
+        """What looks unfinished in a flight's annotations, said plainly."""
+        out = []
+        animals = {a["id"]: a["label"] for a in s.data["animals"]}
+        for b in s.data["follows"]:
+            if not b.get("end"):
+                out.append(f"Follow {b.get('label', '')} of {animals.get(b['animal'], '?')} has no end.")
+            if not any(x["follow"] == b["id"] for x in s.data["steps"]):
+                out.append(f"Follow {b.get('label', '')} of {animals.get(b['animal'], '?')} has no steps marked.")
+        for m in measure.compute_all(f, s, p.data["template"]):
+            if m.get("type") == "body_condition" and not m.get("complete"):
+                out.append(f"A body condition measurement of {animals.get(m.get('animal'), '?')} isn't finished (midline and every grade).")
+            if m.get("kind") == "calibration" and not m.get("length_m"):
+                out.append("A calibration measurement has no length.")
+        cats = {c["id"]: c["name"] for c in p.data["template"]["markup"]["categories"]}
+        for x in s.data["markups"]:
+            if x.get("status") == "open":
+                out.append(f"{markup.label(x)}, {markup.category_name(x, cats).lower()}, still open: {x['text'][:80] or 'no notes'}.")
+        if not out and not s.data["follows"] and not s.data["measurements"]:
+            out.append("Nothing has been annotated. If there's nothing to annotate in this flight, mark it that way instead.")
+        return out
 
     async def ann_list(self, req):
         p, f, s = self._flight(req)
@@ -597,6 +850,31 @@ class App:
 
     async def measurement_delete(self, req):
         return await self._then_all(req, lambda p, f, s: s.remove_measurement(req.match_info["mid"]))
+
+    async def markup_add(self, req):
+        b = await req.json()
+        who = self._who(b)
+        return await self._then_all(req, lambda p, f, s: s.add_markup(b, p.data["template"], self._clips(f), who))
+
+    async def markup_patch(self, req):
+        b = await req.json()
+        who = config.settings().get("annotator", "")
+        return await self._then_all(req, lambda p, f, s: s.update_markup(req.match_info["mid"], b, p.data["template"], self._clips(f), who))
+
+    async def markup_save(self, req):
+        """A record on a markup that its frame or clip was saved as a file (the file itself is written by the frame or clip
+        routes)."""
+        b = await req.json()
+        who = config.settings().get("annotator", "")
+        return await self._then_all(req, lambda p, f, s: s.add_markup_save(req.match_info["mid"], b, who))
+
+    async def label_put(self, req):
+        """Where a saved annotation's label is drawn on the frame, moved from its usual place (or put back)."""
+        b = await req.json()
+        return await self._then_all(req, lambda p, f, s: s.set_label(b.get("key"), b.get("off")))
+
+    async def markup_delete(self, req):
+        return await self._then_all(req, lambda p, f, s: s.remove_markup(req.match_info["mid"]))
 
     async def template(self, req):
         await self.run(self.need().set_template, await req.json())
@@ -683,7 +961,8 @@ class App:
         info = self.about_info()
         path = {"project": info["project_dir"], "data": info["data_dir"], "settings": info["settings_dir"], "cache": info["cache_dir"],
                 "export": getattr(self, "last_export", None), "projects": str(config.projects_dir()), "logs": str(config.log_dir()),
-                "program": str(Path(__file__).resolve().parent.parent)}.get(which)
+                "program": str(Path(__file__).resolve().parent.parent),
+                "playback": str(self.project.root / media.SHARED_DIR) if self.project else None}.get(which)
         if not path:
             raise ProjectError("That folder isn't known.")
         if which == "cache":
@@ -752,6 +1031,113 @@ class App:
                     "settings": {"speed_window_s": metrics.SPEED_WINDOW_S}}
         return reply(await self.run(go))
 
+    # ------------------------------------------------------------ Metrics › Project
+    def project_parts(self, p, progress=None) -> list[dict]:
+        """Each started flight's results (projectmetrics.one_flight), kept until its setup or annotations change."""
+        cache = self.__dict__.setdefault("_pm", {})
+        out, todo = [], [f for f in p.data["flights"] if p.status(f["id"])["state"] != "not_started"]
+        for i, rec in enumerate(todo):
+            fid = rec["id"]
+            ann = p.ann_file(fid)
+            key = (p.data["id"], p.ann_key(fid), review.fingerprint(rec), ann.stat().st_mtime_ns if ann.exists() else 0, json.dumps(p.data["template"], sort_keys=True))
+            got = cache.get(fid)
+            if not got or got[0] != key:
+                try:
+                    part = projectmetrics.one_flight(p.flight(fid), p.store(fid).frozen(), p.data["template"])
+                except Exception as e:          # one flight's trouble (a missing log, say) doesn't stop the rest
+                    log.exception("project metrics of %s", rec["name"])
+                    part = {"row": {"flight": rec["name"], "flight_id": fid, "status": p.status(fid)["name"], "problem": str(e)}, "measurements": []}
+                got = cache[fid] = (key, part)
+            out.append(got[1])
+            if progress:
+                progress(i + 1, len(todo))
+        return out
+
+    async def flight_meta_get(self, req):
+        p = self.need()
+        return reply(await self.run(p.flight_meta, req.match_info["id"]))
+
+    async def flight_list_find(self, req):
+        """Spreadsheets in the data folder that could be the survey's flight list (or the computer's own Open dialog, with ask)."""
+        p = self.need()
+        if req.method == "POST":
+            try:
+                got = await self.run(native.choose_file, str(p.root), "Choose the survey's flight list", ("xlsx", "csv"))
+            except native.Unavailable:
+                return reply({"unavailable": True})
+            return reply({"path": got})
+
+        def look():
+            out = []
+            for dirpath, dirs, files in os.walk(p.root):
+                rel = Path(dirpath).relative_to(p.root)
+                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("DCIM", "MISC", media.SHARED_DIR)] if len(rel.parts) < 3 else []
+                for fn in files:
+                    low = fn.lower()
+                    if fn.startswith((".", "~$")):
+                        continue
+                    if low.endswith((".xlsx", ".xlsm")) or (low.endswith(".csv") and "flight" in low and ("list" in low or "log" in low) and "airdata" not in low):
+                        out.append((rel / fn).as_posix())
+            return sorted(out)[:50]
+        return reply({"files": await self.run(look), "current": p.data.get("flight_list")})
+
+    async def flight_list_set(self, req):
+        p = self.need()
+        await self.run(p.set_flight_list, (await req.json()).get("path"))
+        return await self.changed()
+
+    async def project_markups(self, req):
+        """Project › Markup: every flight's markup, newest first in each flight, worked out (kept until a flight changes)."""
+        p = self.need()
+
+        def go():
+            cache = self.__dict__.setdefault("_pmk", {})
+            out = []
+            for rec in p.data["flights"]:
+                fid = rec["id"]
+                ann = p.ann_file(fid)
+                if not ann.exists():
+                    continue
+                key = (p.data["id"], p.ann_key(fid), review.fingerprint(rec), ann.stat().st_mtime_ns)
+                got = cache.get(fid)
+                if not got or got[0] != key:
+                    try:
+                        s = p.store(fid).frozen()
+                        animals = {a["id"]: a for a in s.data["animals"]}
+                        items = [{**{k: m[k] for k in ("id", "n", "label", "category", "other", "shape", "text", "utc", "end_utc", "clip", "frame", "media_s",
+                                                       "status", "annotator", "length_m", "area_m2", "warnings", "saves")},
+                                  "ref": f"{markup.short(rec['name'])}-{m['label']}",
+                                  "animal": (animals.get(m.get("animal")) or {}).get("label", ""), "egno": str((animals.get(m.get("animal")) or {}).get("catalog") or "").strip(),
+                                  "flight": rec["name"], "flight_id": fid} for m in markup.compute_all(p.flight(fid), s)] if s.markups else []
+                    except Exception as e:
+                        log.exception("markup of %s", rec["name"])
+                        items = [{"flight": rec["name"], "flight_id": fid, "problem": str(e)}]
+                    got = cache[fid] = (key, items)
+                out += got[1]
+            return {"markups": out, "categories": p.data["template"]["markup"]["categories"]}
+        return reply(await self.run(go))
+
+    async def project_metrics(self, req):
+        """Metrics › Project: every started flight, and each EGNO across flights."""
+        p = self.need()
+
+        team_wide = req.query.get("source") == "team"
+
+        def go():
+            return projectmetrics.combine(self.team_project_parts(p) if team_wide else self.project_parts(p))
+        return reply(await self.run(go))
+
+    async def project_metrics_csv(self, req):
+        """Metrics › Project as tables: flights, individuals (by EGNO), or body condition measurements."""
+        p = self.need()
+        which = req.match_info["which"]
+        if which not in ("flights", "individuals", "measurements"):
+            raise ProjectError("That table isn't known.")
+        team_wide = req.query.get("source") == "team"
+        got = await self.run(lambda: projectmetrics.combine(self.team_project_parts(p) if team_wide else self.project_parts(p)))
+        name = f"{branding.SLUG}_{re.sub(r'[^A-Za-z0-9_-]+', '_', p.data['name'])}_{which}.csv"
+        return await self._csv(req, name, projectmetrics.csv_text(got[which]))
+
     async def table_csv(self, req):
         """steps, follows, behaviors, measurements, widths, vessel or all: in UTC and SI units."""
         p, f, s = self._flight(req)
@@ -779,6 +1165,9 @@ class App:
                 catalog = {a["id"]: a.get("catalog", "") for a in s.data["animals"]}
                 w.writerow(ex.MEASURE_COLUMNS + [f"width_{q:g}pct_m" for q in pcts])
                 w.writerows(ex.measure_row(f, m, t, animals, catalog, "", "", worst, pcts) for m in meas)
+            elif which == "markup":
+                w.writerow(markup.COLUMNS)
+                w.writerows(markup.rows(f, markup.compute_all(f, s), t, {a["id"]: a for a in s.data["animals"]}, lambda u: metrics.when(u, f.local_h)))
             elif which == "vessel":
                 w.writerow(vessel.CSV_COLUMNS)
                 w.writerows(vessel.csv_rows(f))
@@ -922,8 +1311,322 @@ class App:
                 pass
         return reply(got)
 
+    # ------------------------------------------------------------ team
+    def flight_status_of(self, p, fid: str) -> dict:
+        """A flight's status: of the analyst's copy being looked at, if one is (dropped if it can't be read any more)."""
+        if fid in self.viewing:
+            try:
+                return self.copy_store(self.viewing[fid]).status()
+            except ProjectError:
+                self.viewing.pop(fid, None)
+        return p.status(fid)
+
+    def copy_store(self, v: dict):
+        """An analyst's copied annotations (read only), read again when the copy changes."""
+        path = Path(v["path"])
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            raise ProjectError(f"{v['analyst']}’s copy of this flight isn’t in the team folder any more (or can’t be reached).")
+        got = v.get("_store")
+        if not got or got[0] != stamp:
+            got = v["_store"] = (stamp, team.read_copy(v["flight"], path))
+        return got[1]
+
+    def team_copies(self, p, fid: str) -> list[dict]:
+        """The analysts' copies of one flight in the team folder: who, which round, their status and when copied."""
+        t = team.Team.of(p)
+        ov = {a["id"]: a for a in team.overview(p, t)["assignments"]}
+        return [{"assignment": a["id"], "analyst": a["analyst"], "round": a["round"], "type": a["type"], "path": str(f),
+                 "status": ov[a["id"]]["status"], "synced_at": ov[a["id"]]["synced_at"]}
+                for a, f in team.team_parts(p, t) if a["flight"] == fid and a["id"] in ov]
+
+    async def team_view(self, req):
+        """The lead: look at an analyst's copied annotations of a flight (read only), or at your own again. GET lists them."""
+        p, t = self._lead()
+        if req.method == "GET":
+            fid = req.query.get("flight", "")
+            got = await self.run(self.team_copies, p, fid)
+            return reply({"copies": [{k: v for k, v in c.items() if k != "path"} for c in got],
+                          "viewing": (self.viewing.get(fid) or {}).get("assignment")})
+        b = await req.json()
+        fid = b["flight"]
+        if not b.get("assignment"):
+            self.viewing.pop(fid, None)
+        else:
+            c = next((x for x in await self.run(self.team_copies, p, fid) if x["assignment"] == b["assignment"]), None)
+            if not c:
+                raise ProjectError("That analyst hasn’t copied this flight to the team folder yet.")
+            self.viewing[fid] = {**c, "flight": fid}
+        return await self.changed()
+
+    def too_old(self, p) -> str | None:
+        """The version a team needs, when this one is older (an analyst can then look, not annotate)."""
+        need = (self.team_note or {}).get("min_version")
+        return need if need and team.version_tuple(__version__) < team.version_tuple(need) else None
+
+    def team_state(self, p) -> dict | None:
+        t = p.team
+        if not t:
+            return None
+        here = team.folders().get(t["id"])
+        out = {**t, "folder": here, "folder_there": bool(here) and team.Team(Path(here)).there}
+        if p.analyst:
+            out.update(sync=self.sync.summary() if self.sync else None, too_old=self.too_old(p), offline=(self.team_note or {}).get("offline"),
+                       rounds=p.rounds)
+        return out
+
+    async def sync_now(self, p, force=None):
+        if self.sync and p is self.project:
+            await self.run(self.sync.run, force)
+
+    def _later_sync(self):
+        p = self.project
+        if p and p.analyst and self.sync:
+            asyncio.get_running_loop().run_in_executor(self.work, self.sync.run)
+
+    async def sync_timer(self, app):
+        """While an analyst works, changes go to the team folder every few minutes."""
+        async def loop():
+            while True:
+                await asyncio.sleep(30)
+                p, s = self.project, self.sync
+                if not (p and p.analyst and s):
+                    continue
+                try:
+                    last = s.state.get("last_sync")
+                    age = (datetime.now(timezone.utc) - datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).total_seconds() if last else 1e9
+                    if age >= team.SYNC_EVERY_S and await self.run(s.dirty):
+                        await self.run(s.run)
+                except Exception:
+                    log.exception("copying to the team folder")
+        task = asyncio.get_running_loop().create_task(loop())
+
+        async def stop(_):
+            task.cancel()
+        app.on_cleanup.append(stop)
+
+    async def team_get(self, req):
+        """Project › Team: the lead's overview, an analyst's assignments, or nothing (working alone)."""
+        p = self.need()
+        if not p.team:
+            return reply({"role": None})
+        st = self.team_state(p)
+        if not st["folder_there"]:
+            return reply({**st, "missing": True})
+        if p.analyst:
+            return reply({**st, "types": team.TYPES, "assignments": await self.run(team.my_assignments, p)})
+        got = await self.run(team.overview, p, team.Team.of(p))
+        return reply({**st, **got})
+
+    async def team_share(self, req):
+        p = self.need()
+        b = await req.json()
+        await self.run(team.share, p, Path(str(b.get("folder") or "")).expanduser(), config.settings().get("annotator", ""))
+        return await self.changed()
+
+    async def team_locate(self, req):
+        """Where the team folder is on this computer (it can be another path on each)."""
+        p = self.need()
+        f = Path(str((await req.json()).get("folder") or "")).expanduser()
+        info = await self.run(team.Team(f).info)
+        if info["id"] != (p.team or {}).get("id"):
+            raise ProjectError("That's another team's folder.")
+        await self.run(team.set_folder, info["id"], f)
+        if p.analyst:
+            self.team_note = await self.run(team.refresh, p)
+        return await self.changed()
+
+    def _lead(self):
+        p = self.need()
+        if (p.team or {}).get("role") != "lead":
+            raise ProjectError("Only the team's lead does that.")
+        return p, team.Team.of(p)
+
+    async def team_analysts(self, req):
+        p, t = self._lead()
+        await self.run(team.set_analysts, p, t, (await req.json()).get("names", []))
+        return reply({"ok": True})
+
+    async def team_publish(self, req):
+        p, t = self._lead()
+        got = await self.run(team.publish, p, t, (await req.json()).get("flights", []))
+        return reply({**got, "state": await self.run(self.state, WANT.get())})
+
+    async def team_assign(self, req):
+        p, t = self._lead()
+        b = await req.json()
+        for fid in b.get("flights") or [b.get("flight")]:
+            for who in b.get("analysts") or [b.get("analyst")]:
+                await self.run(team.assign, p, t, fid, who, b.get("type", "all"), b.get("notes", ""))
+        return reply({"ok": True})
+
+    async def team_assignment(self, req):
+        p, t = self._lead()
+        await self.run(team.change_assignment, t, req.match_info["aid"], None if req.method == "DELETE" else await req.json())
+        return reply({"ok": True})
+
+    async def team_peek(self, req):
+        return reply(await self.run(team.peek, Path(req.query.get("folder", "")).expanduser()))
+
+    async def team_join(self, req):
+        if self.project:
+            raise ProjectError("Close the project open first (Project › Current › Close project), then join the team.")
+        b = await req.json()
+        root = Path(str(b.get("data_root") or "")).expanduser()
+        if not str(b.get("data_root") or "").strip() or not root.is_absolute():
+            raise ProjectError("Choose your data folder: where your copy of the videos and logs is.")
+        p = await self.run(team.join, Path(str(b.get("folder") or "")).expanduser(), str(b.get("name") or ""), root)
+        await self.run(self._open, p)
+        await self.run(config.save_settings, {"last_data_root": str(root), "last_project": str(p.folder)})
+        return await self.changed()
+
+    async def team_sync(self, req):
+        p = self.need()
+        if not (p.analyst and self.sync):
+            raise ProjectError("Only an analyst's work is copied to the team folder.")
+        b = await req.json()
+        if b.get("use") == "other":
+            await self.run(self.sync.use_other, b["key"])
+        await self.sync_now(p, [b["key"]] if b.get("use") == "mine" else None)
+        return await self.changed()
+
+    async def team_round(self, req):
+        """An analyst opens one round of a flight (its own annotations)."""
+        p = self.need()
+        b = await req.json()
+        if b["flight"] not in {f["id"] for f in p.data["flights"]}:
+            raise ProjectError("That flight hasn't been published to you.")
+        p.rounds[b["flight"]] = max(1, int(b.get("round") or 1))
+        return await self.changed()
+
+    def team_project_parts(self, p) -> list[dict]:
+        """Every analyst's copied annotations, worked out as in Metrics › Project (one row per flight, analyst and round)."""
+        cache = self.__dict__.setdefault("_tpm", {})
+        out = []
+        for a, f in team.team_parts(p, team.Team.of(p)):
+            rec = next((x for x in p.data["flights"] if x["id"] == a["flight"]), None)
+            if not rec:
+                continue
+            key = (f.stat().st_mtime_ns, review.fingerprint(rec), json.dumps(p.data["template"], sort_keys=True), a["type"])
+            extra = {"analyst": a["analyst"], "round": a["round"], "assignment": team.TYPES.get(a["type"], a["type"])}
+            got = cache.get(str(f))
+            if not got or got[0] != key:
+                try:
+                    part = projectmetrics.one_flight(p.flight(a["flight"]), team.read_copy(a["flight"], f), p.data["template"], extra)
+                except Exception as e:
+                    log.exception("team metrics of %s", f)
+                    part = {"row": {"flight": rec["name"], "flight_id": rec["id"], **extra, "problem": str(e)}, "measurements": []}
+                got = cache[str(f)] = (key, part)
+            out.append(got[1])
+        return out
+
+    async def team_export(self, req):
+        """Every analyst's annotations in one set of tables: a row per annotation, with the flight, analyst and round, and
+        the EGNO beside each animal's field ID (field IDs are each analyst's own; the EGNO is what joins them)."""
+        p, t = self._lead()
+        b = await req.json()
+        if b.get("ask"):
+            try:
+                got = await self.run(native.choose_folder, b.get("start"), "Save the team's tables in")
+            except native.Unavailable:
+                return reply({"unavailable": True})
+            if not got:
+                return reply({"cancelled": True})
+            b["folder"] = got
+        base = save_folder(b.get("folder"))
+
+        def make():
+            from . import export as ex
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            name = f"{branding.SLUG}_{re.sub(r'[^A-Za-z0-9_-]+', '_', p.data['name'])}_team_{stamp}"
+            dest, n = base / name, 2
+            while dest.exists():
+                dest, n = base / f"{name}_{n}", n + 1
+            dest.mkdir()
+            tmpl = p.data["template"]
+            head = ["flight", "flight_id", "analyst", "round", "assignment", "status"]
+            tables = {"follows": [], "steps": [], "behaviors": [], "measurements": []}
+            pcts = [round(x * 100, 3) for x in annotations.stations(tmpl["measure"]["width_step_pct"])]
+            cols = {"follows": metrics.FOLLOW_COLUMNS, "steps": metrics.STEP_COLUMNS, "behaviors": metrics.BEHAVIOR_COLUMNS,
+                    "measurements": ex.MEASURE_COLUMNS + [f"width_{q:g}pct_m" for q in pcts]}
+            worst = tmpl["measure"].get("exclude_grade")
+            problems, marks = [], []
+            for a, f in team.team_parts(p, t):
+                rec = next((x for x in p.data["flights"] if x["id"] == a["flight"]), None)
+                if not rec:
+                    continue
+                try:
+                    F, s = p.flight(a["flight"]), team.read_copy(a["flight"], f)
+                    animals, rows, behs, meas = self._worked(p, F, s)
+                    egno = {x["label"]: projectmetrics.egno(x) for x in s.data["animals"]}
+                    catalog = {x["id"]: x.get("catalog", "") for x in s.data["animals"]}
+                    pre = [rec["name"], rec["id"], a["analyst"], a["round"], team.TYPES.get(a["type"], a["type"]), s.status()["name"]]
+                    got = {"steps": metrics.step_csv(rows), "behaviors": metrics.behavior_csv(F, behs),
+                           "follows": metrics.follow_csv(metrics.summaries(F, s, tmpl, rows, behs, animals)),
+                           "measurements": [ex.measure_row(F, m, tmpl, animals, catalog, "", "", worst, pcts) for m in meas]}
+                    for k, rs in got.items():
+                        i = cols[k].index("animal")
+                        tables[k] += [pre + list(r[:i + 1]) + [egno.get(r[i], "")] + list(r[i + 1:]) for r in rs]
+                    marks += [pre + r for r in markup.rows(F, markup.compute_all(F, s), tmpl, {x["id"]: x for x in s.data["animals"]},
+                                                          lambda u, F=F: metrics.when(u, F.local_h))]
+                except Exception as e:
+                    log.exception("team export of %s", f)
+                    problems.append(f"{rec['name']} ({a['analyst']}, round {a['round']}): {e}")
+            for k, rs in tables.items():
+                i = cols[k].index("animal")
+                out = io.StringIO()
+                w = csv.writer(out, lineterminator="\n")
+                w.writerow(head + cols[k][:i + 1] + ["egno"] + cols[k][i + 1:])
+                w.writerows(rs)
+                config.write_text(dest / f"{k}.csv", out.getvalue())
+            out = io.StringIO()
+            w = csv.writer(out, lineterminator="\n")
+            w.writerow(head + markup.COLUMNS)
+            w.writerows(marks)
+            config.write_text(dest / "markup.csv", out.getvalue())
+            summ = projectmetrics.combine(self.team_project_parts(p))
+            for k in ("flights", "individuals"):
+                config.write_text(dest / f"{k}.csv", projectmetrics.csv_text(summ[k]))
+            ov = team.overview(p, t)
+            config.write_text(dest / "assignments.csv", projectmetrics.csv_text(
+                [{"flight": a["flight_name"], "flight_id": a["flight"], "analyst": a["analyst"], "round": a["round"],
+                  "assignment": team.TYPES.get(a["type"], a["type"]), "status": a["status"]["name"], "marked_by": a["status"].get("by", ""),
+                  "copied_at": a["synced_at"], "notes": a["notes"]} for a in ov["assignments"]]))
+            config.write_text(dest / "README.txt", "\n".join([
+                f"{branding.NAME} {__version__}: the annotations of the team {ov['info']['name']}, as copied to the team folder by {time.strftime('%Y-%m-%d %H:%M')}.",
+                "Each row names its flight, analyst and round. Field IDs (animal) are each analyst's own labels within a flight;",
+                "the EGNO (catalog ID) is what joins the same individual across analysts and flights.",
+                "", "Files: assignments.csv, flights.csv (one row per flight, analyst and round), individuals.csv (per EGNO),",
+                "follows.csv, steps.csv, behaviors.csv, measurements.csv, markup.csv. Times are UTC; units are SI.",
+                *(["", "Couldn't be worked out:"] + problems if problems else [])]) + "\n")
+            return dest, problems
+        dest, problems = await self.run(make)
+        self.last_export = str(dest)
+        return reply({"path": str(dest), "problems": problems})
+
     def build(self) -> web.Application:
-        a = web.Application(middlewares=[guard], client_max_size=64 << 20)      # a frame's drawing can be a few MB
+        @web.middleware
+        async def team_guard(req, handler):
+            """An analyst doesn't change setup; with too old a version, they can look but not annotate. Opening another
+            flight is a moment to copy the last one's changes to the team folder."""
+            p = self.project
+            if p and p.analyst and req.path.startswith("/api/"):
+                if req.method not in ("GET", "HEAD"):
+                    if SETUP.match(req.path):
+                        raise ProjectError("In a team, only the lead changes the flights, their setup and the annotation definitions.")
+                    need = self.too_old(p)
+                    if need and (EDITS.match(req.path) or MARKUPS.match(req.path) or req.path.endswith("/status")):
+                        raise ProjectError(f"This team works with {branding.NAME} {need} or newer. Update it (Settings › About) to annotate; you can still look.")
+                want = req.headers.get("X-Flight")
+                if want and want != self.seen_flight:
+                    if self.seen_flight:
+                        self._later_sync()
+                    self.seen_flight = want
+            return await handler(req)
+
+        a = web.Application(middlewares=[guard, team_guard], client_max_size=64 << 20)      # a frame's drawing can be a few MB
+        a.on_startup.append(self.sync_timer)
         r = a.router
 
         async def home(req):
@@ -941,11 +1644,13 @@ class App:
                            ("PUT", "project/ignored", self.ignored), ("POST", "flights", self.add), ("PATCH", "flight/{id}", self.patch),
                            ("DELETE", "flight/{id}", self.remove), ("GET", "flight/{id}/series", self.series),
                            ("GET", "flight/{id}/frames.csv", self.table), ("POST", "flight/{id}/frames.csv", self.table),
-                           ("POST", "flight/{id}/motion", self.motion), ("DELETE", "flight/{id}/motion", self.unmotion), ("GET", "clip/{id}/index", self.index),
+                           ("POST", "flight/{id}/motion", self.motion), ("DELETE", "flight/{id}/motion", self.unmotion),
+                           ("POST", "flight/{id}/horizon", self.horizon_mark), ("DELETE", "flight/{id}/horizon", self.horizon_mark),
+                           ("DELETE", "flight/{id}/horizon/{i}", self.horizon_mark), ("GET", "clip/{id}/index", self.index),
                            ("GET", "clip/{id}/frame.jpg", self.frame), ("GET", "clip/{id}/frame.png", self.frame), ("GET", "clip/{id}/step", self.step), ("GET", "clip/{id}/video", self.video),
                            ("POST", "clip/{id}/proxy", self.proxy), ("GET", "clip/{id}/pose", self.pose), ("POST", "clip/{id}/locate", self.locate),
                            ("POST", "clip/{id}/anchor", self.anchor), ("DELETE", "clip/{id}/anchor", self.unanchor),
-                           ("GET", "flight/{id}/annotations", self.ann_list), ("POST", "flight/{id}/animals", self.animal_add),
+                           ("GET", "flight/{id}/annotations", self.ann_list), ("POST", "flight/{id}/status", self.flight_status), ("GET", "flight/{id}/readiness", self.readiness), ("POST", "flight/{id}/review", self.mark_reviewed), ("POST", "flight/{id}/animals", self.animal_add),
                            ("PATCH", "flight/{id}/animals/{aid}", self.animal_patch), ("DELETE", "flight/{id}/animals/{aid}", self.animal_delete),
                            ("POST", "flight/{id}/follows", self.follow_add),
                            ("PATCH", "flight/{id}/follows/{wid}", self.follow_patch), ("DELETE", "flight/{id}/follows/{wid}", self.follow_delete),
@@ -956,14 +1661,27 @@ class App:
                            ("DELETE", "flight/{id}/behaviors/{bid}", self.behavior_delete),
                            ("POST", "flight/{id}/measurements", self.measurement_add), ("PATCH", "flight/{id}/measurements/{mid}", self.measurement_patch),
                            ("DELETE", "flight/{id}/measurements/{mid}", self.measurement_delete),
+                           ("POST", "flight/{id}/markups", self.markup_add), ("PATCH", "flight/{id}/markups/{mid}", self.markup_patch),
+                           ("DELETE", "flight/{id}/markups/{mid}", self.markup_delete),
+                           ("POST", "flight/{id}/markups/{mid}/saves", self.markup_save), ("PUT", "flight/{id}/labels", self.label_put), ("GET", "project/markups", self.project_markups),
+                           ("GET", "flight/{id}/meta", self.flight_meta_get), ("PUT", "project/flight-list", self.flight_list_set),
+                           ("GET", "project/flight-lists", self.flight_list_find), ("POST", "project/flight-lists", self.flight_list_find),
                            ("GET", "flight/{id}/metrics", self.metrics), ("POST", "flight/{id}/export", self.export),
                            ("POST", "clip/{id}/still", self.still), ("POST", "flight/{id}/clip", self.clip_start),
                            ("POST", "job/{job}/overlay", self.clip_overlay), ("POST", "job/{job}/go", self.clip_go),
                            ("GET", "job/{job}", self.clip_status), ("DELETE", "job/{job}", self.clip_stop),
-                           *[(m, f"flight/{{id}}/{t}.csv", self.table_csv) for t in ("steps", "follows", "behaviors", "measurements", "widths", "vessel", "all")
+                           *[(m, f"flight/{{id}}/{t}.csv", self.table_csv) for t in ("steps", "follows", "behaviors", "measurements", "widths", "vessel", "markup", "all")
                              for m in ("GET", "POST")],
                            ("PUT", "project/template", self.template), ("PUT", "settings", self.set_settings),
-                           ("GET", "about", self.about), ("POST", "reveal", self.reveal), ("POST", "cache/clear", self.clear_cache)):
+                           ("GET", "about", self.about), ("GET", "project/metrics", self.project_metrics),
+                           *[(m, "project/metrics/{which}.csv", self.project_metrics_csv) for m in ("GET", "POST")], ("POST", "reveal", self.reveal), ("POST", "cache/clear", self.clear_cache), ("POST", "project/prepare", self.prepare), *[(m, "project/motion", self.project_motion) for m in ("GET", "POST", "DELETE")],
+                           ("GET", "team", self.team_get), ("POST", "team/share", self.team_share), ("POST", "team/locate", self.team_locate),
+                           ("PUT", "team/analysts", self.team_analysts), ("POST", "team/publish", self.team_publish),
+                           ("POST", "team/assignments", self.team_assign), ("PATCH", "team/assignments/{aid}", self.team_assignment),
+                           ("DELETE", "team/assignments/{aid}", self.team_assignment), ("GET", "team/peek", self.team_peek),
+                           ("POST", "team/join", self.team_join), ("POST", "team/sync", self.team_sync), ("POST", "team/round", self.team_round),
+                           ("POST", "team/export", self.team_export),
+                           ("GET", "team/view", self.team_view), ("POST", "team/view", self.team_view), ("GET", "project/prepare", self.prepare_count), ("DELETE", "project/prepare", self.prepare_stop)):
             r.add_route(m, "/api/" + path, h)
 
         async def bye(_):

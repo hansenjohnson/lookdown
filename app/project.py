@@ -22,7 +22,7 @@ import numpy as np
 from . import __version__, importers
 from .catalog import Catalog
 from .config import add_recent, projects_dir, read_json, save_settings, settings, write_json
-from .annotations import DEFAULT_TEMPLATE, Store, check_template, merged
+from .annotations import DEFAULT_TEMPLATE, Store, check_template, merged, status_of
 from .flight import PLATFORMS, Flight, thermal_view
 
 FORMAT = 1
@@ -41,6 +41,7 @@ def _id(prefix: str) -> str:
 class Project:
     def __init__(self, folder: Path, data: dict):
         self.folder, self.data, self._flights, self._stores = folder, data, {}, {}
+        self.rounds: dict[str, int] = {}       # in a team, the round of each flight being annotated (1 unless chosen)
         self.data["template"] = merged(self.data.get("template"))      # with any settings added since it was saved
 
     # ------------------------------------------------------------ files
@@ -131,11 +132,49 @@ class Project:
         return self.root / p
 
     # ------------------------------------------------------------ annotations
+    @property
+    def team(self) -> dict | None:
+        """{id, role: lead or analyst, name, analyst}, for a project shared with a team; None alone."""
+        return self.data.get("team")
+
+    @property
+    def analyst(self) -> bool:
+        return (self.team or {}).get("role") == "analyst"
+
+    def ann_key(self, fid: str, rnd: int | None = None) -> str:
+        """The name of a flight's annotations file: the flight's id, with the round after it from round 2 on."""
+        r = rnd or self.rounds.get(fid, 1)
+        return fid if r == 1 else f"{fid}.r{r}"
+
+    def ann_file(self, fid: str, rnd: int | None = None) -> Path:
+        return self.folder / "annotations" / f"{self.ann_key(fid, rnd)}.json"
+
     def store(self, fid: str) -> Store:
         self.record(fid)
-        if fid not in self._stores:
-            self._stores[fid] = Store(self.folder, fid)
-        return self._stores[fid]
+        key = self.ann_key(fid)
+        if key not in self._stores:
+            self._stores[key] = Store(self.folder, fid, key)
+        return self._stores[key]
+
+    def status(self, fid: str) -> dict:
+        """A flight's status (annotations.status_of), for the list of flights: from the annotations open, or read from the
+        flight's file only when it has changed, so a long list stays quick."""
+        return self.status_of(self.ann_key(fid))
+
+    def status_of(self, key: str) -> dict:
+        """The status of one annotations file (a flight's, or a round of it)."""
+        if key in self._stores:
+            return self._stores[key].status()
+        f = self.folder / "annotations" / f"{key}.json"
+        try:
+            stamp = f.stat().st_mtime_ns
+        except OSError:
+            return status_of({})
+        got = getattr(self, "_status_cache", {}).get(key)
+        if not got or got[0] != stamp:
+            got = (stamp, status_of(read_json(f, {}, None) or {}))
+            self.__dict__.setdefault("_status_cache", {})[key] = got
+        return got[1]
 
     def set_template(self, t: dict):
         used: dict[str, int] = {}
@@ -155,7 +194,8 @@ class Project:
     def flight(self, fid: str) -> Flight:
         """One flight worked out, kept until its record or the data folder changes (so editing one flight doesn't redo them all)."""
         rec = self.record(fid)
-        key = json.dumps([rec, str(self.root)], sort_keys=True, default=str)
+        # (its review and publishing don't change what's worked out)
+        key = json.dumps([{k: v for k, v in rec.items() if k not in ("reviewed", "published", "meta", "list_row")}, str(self.root)], sort_keys=True, default=str)
         got = self._flights.get(fid)
         if not got or got[0] != key:
             got = self._flights[fid] = (key, Flight(json.loads(json.dumps(rec)), self.path))
@@ -217,12 +257,81 @@ class Project:
     # what the Flight tab may change: name -> check
     FIELDS = {"name": lambda v: str(v).strip()[:80] or "Flight", "notes": lambda v: str(v)[:5000],
               "platform": lambda v: v if v in PLATFORMS else _bad("platform"),
-              "tz_h": lambda v: _num(v, -14, 14), "launch_height_m": lambda v: None if v in (None, "") else _num(v, 0, 50),
+              "tz_h": lambda v: _num(v, -14, 14), "local_tz_h": lambda v: None if v in (None, "") else _num(v, -14, 14), "launch_height_m": lambda v: None if v in (None, "") else _num(v, 0, 50),
               "height_source": lambda v: v if v in ("auto", "lidar", "barometer") else _bad("height source"),
               "heading_ref": lambda v: v if v in (None, "true", "magnetic") else _bad("heading reference"),
               "heading_offset_deg": lambda v: _num(v, -180, 180), "log_nudge_s": lambda v: _num(v, -3600, 3600),
               "vessel_offset_s": lambda v: _num(v, -3600, 3600),
-              "camera": lambda v: _camera(v), "created_is_local": bool, "match_note": lambda v: None if not v else str(v)[:500]}
+              "camera": lambda v: _camera(v), "created_is_local": bool, "match_note": lambda v: None if not v else str(v)[:500],
+              # metadata typed for the flight (over its row of the flight list), and which row is its own (None: found by itself; -1: none)
+              "meta": lambda v: _meta(v), "list_row": lambda v: None if v in (None, "", "auto") else int(_num(v, -1, 100000))}
+
+    # ------------------------------------------------------------ the survey's flight list (Setup › Flight's metadata)
+    def flight_list_path(self) -> Path | None:
+        got = self.data.get("flight_list")
+        if not got:
+            return None
+        p = PurePosixPath(got)
+        return self.root / p if not p.is_absolute() and ".." not in p.parts else Path(got)
+
+    def flight_list(self) -> tuple[dict | None, str | None]:
+        """The flight list, read (kept until the file changes), and what went wrong reading it."""
+        from . import flightlist
+        path = self.flight_list_path()
+        if not path:
+            return None, None
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return None, f"The flight list {path} isn't there."
+        got = getattr(self, "_fl_cache", None)
+        if not got or got[0] != (str(path), stamp):
+            try:
+                got = ((str(path), stamp), flightlist.read(path), None)
+            except ProjectError as e:
+                got = ((str(path), stamp), None, str(e))
+            self._fl_cache = got
+        return got[1], got[2]
+
+    def set_flight_list(self, path: str | None):
+        """The flight list's file: kept relative to the data folder when it's in it (so it moves with the drive)."""
+        from . import flightlist
+        if not path:
+            self.data.pop("flight_list", None)
+        else:
+            p = Path(path).expanduser()
+            if not p.is_absolute():
+                p = self.path(str(path))        # in the data folder
+            flightlist.read(p)                  # it must be readable
+            try:
+                self.data["flight_list"] = p.resolve().relative_to(self.root.resolve()).as_posix()
+            except ValueError:
+                self.data["flight_list"] = str(p)
+        self.save()
+
+    def flight_meta(self, fid: str) -> dict:
+        """Setup › Flight: the flight's metadata (typed, or from its row of the flight list) and the list's rows to choose from."""
+        from . import flightlist
+        rec = self.record(fid)
+        table, err = self.flight_list()
+        row, how = None, ""
+        if table:
+            if rec.get("list_row") is None:
+                row, how = flightlist.match(table, rec, self.rough_start(rec), self.flight(fid).local_h)
+            elif rec["list_row"] >= 0:
+                row, how = rec["list_row"], "chosen"
+        F = (table or {}).get("fields", {})
+        label = lambda r: " · ".join(str(r.get(F[k], "")) for k in ("date", "flight_no", "drone", "log_file") if k in F and r.get(F[k]))
+        return {**flightlist.metadata(table, row, rec.get("meta") or {}), "row": row, "how": how, "chosen": rec.get("list_row"),
+                "list": str(self.flight_list_path()) if self.flight_list_path() else None, "error": err,
+                "rows": [{"i": i, "label": label(r) or f"Row {i + 2}"} for i, r in enumerate((table or {}).get("rows", []))]}
+
+    def meta_values(self, fid: str) -> dict:
+        """A flight's metadata as field: value, for exports."""
+        try:
+            return {x["key"]: x["value"] for x in self.flight_meta(fid)["fields"] if x["value"]}
+        except Exception:
+            return {}
 
     def update_flight(self, fid: str, changes: dict):
         rec = self.record(fid)
@@ -660,6 +769,13 @@ def _num(v, lo, hi) -> float:
     if not lo <= v <= hi:
         raise ProjectError(f"The number must be from {lo} to {hi}.")
     return v
+
+
+def _meta(v) -> dict:
+    from .flightlist import FIELD_NAMES
+    if not isinstance(v, dict):
+        raise ProjectError("A flight's metadata is a set of fields.")
+    return {k: str(x).strip()[:2000] for k, x in v.items() if k in FIELD_NAMES and str(x or "").strip()}
 
 
 def _camera(v):

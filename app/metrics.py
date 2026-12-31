@@ -8,7 +8,7 @@ Definitions
   step            a moment on the follow's UTC grid (every interval_s seconds from a whole multiple of
                   interval_s), marked on the frame nearest it or one the annotator chose
   state           above water, below water, or out of view; carried on from the step before
-  position        the first body part marked of position_order (blowholes, rostrum tip, fluke notch, and last an
+  position        the first body part marked of position_order (blowholes or rostrum tip; never the fluke notch, too far from the animal; and last an
                   approximate position); position_part says which. An approximate position is never used for speed
   heading         along the heading line, toward the end drawn first (the head)
   swim speed      over the ground, of one body part: between the furthest steps within SPEED_WINDOW_S / 2
@@ -464,13 +464,13 @@ def behavior_csv(F, behs):
     paths = {c["id"]: c["path"] for c in F.all_clips()}
     for x in behs:
         yield [x["id"], x["follow"], x["follow_label"], x["animal"], x["type_name"], x["type"], when(x["utc"]),
-               when(x["utc"], F.rec["tz_h"]).replace("T", " "), "" if x["step"] is None else x["step"] + 1, x["clip_name"],
+               when(x["utc"], F.local_h).replace("T", " "), "" if x["step"] is None else x["step"] + 1, x["clip_name"],
                paths.get(x["clip"], ""), x["frame"], round(x["media_s"], 4), x["annotator"], x.get("source", "manual"), x.get("note", "")]
 
 
 def log_rows(F, rows: list, behs: list, meas: list, animals: dict, template: dict) -> list[list]:
     """Every record in one chronological list: steps, behaviors and measurements."""
-    tz = F.rec["tz_h"]
+    tz = F.local_h
     clips = {c["id"]: c for c in F.all_clips()}
     recs = []
     for r in rows:

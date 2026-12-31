@@ -25,11 +25,11 @@ async def main():
         pg, js = P.pg, P.js
         await P.open_test_project()
         await js("__app.viewer.seek(61.5)"); await P.wait(1500)
-        await P.top("Export"); await P.wait(500); await pg.click('button:text-is("Export current frame…")'); await P.wait(3000)
+        await P.top("Export"); await P.wait(500); await pg.click('button:text-is("Export current frame…")'); await P.describe("None"); await P.wait(3000)
         check(await pg.locator('dialog [aria-label="Folder path"]').count() == 0, "no page picker: the computer's own dialog")
         await P.top("Export"); await P.wait(600)
         await pg.click('button:text-is("Export video clip…")'); await P.wait(500)
-        await pg.click('button:text-is("Export clip…")')
+        await pg.click('button:text-is("Export clip…")'); await P.describe("None")
         t = ""
         for _ in range(60):
             await P.wait(1000)

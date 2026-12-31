@@ -1,4 +1,4 @@
-// Annotate › Body Condition and Annotate › Calibration: measurements on a frame, of an animal or of a calibration object.
+// Annotate › Body Condition and Setup › Calibration: measurements on a frame, of an animal or of a calibration object.
 //   Body condition  landmarks first (rostrum tip, blowholes, eyes, insertion, fluke notch, fluke tips), then the midline: a
 //                   smooth curve through the landmarks ticked for it (from the top rostrum tip, blowholes, insertion and fluke
 //                   notch; from the side rostrum tip and insertion), first to last, with points added where it needs to
@@ -31,7 +31,7 @@ export class Measures {
   get fid() { return this.ann.fid; }
   get T() { return this.ann.T.measure; }
   get K() { return this.A.state.kinds; }
-  get page() { return this.A.page === 'calibration' ? 'cal' : 'body'; }
+  get page() { return this.A.page === 'camera' ? 'cal' : 'body'; }
   take(r) { this.list = r.measurements; if (this.sel && !this.get(this.sel)) { this.sel = null; this.stage = null; } }
   get(id) { return this.list.find(m => m.id === id) || null; }
   kind(m) { return this.K.animal_measures.find(d => d.id === m.type) || { name: m.object || m.type, color: '#ffffff' }; }
@@ -277,16 +277,17 @@ export class Measures {
       if (!this.armLm) toast('Landmarks done. Enter makes the midline from them.');
     });
   }
+  /** A landmark that can't be seen, marked skipped on purpose (so it isn't taken for one forgotten). */
+  skipLandmark(m, id) {
+    const lm = { ...(m.landmarks || {}) }; delete lm[id];
+    busy(null, async () => { const n = await this.edit(m.id, { landmarks: lm, skipped: [...new Set([...(m.skipped || []), id])] }); this.armLm = this.nextLandmark(n); this.ann.renderSide(); this.v.draw(); });
+  }
   /** X: skip the landmark asked for, or the selected width. */
   skip() {
     const m = this.get(this.sel); if (!m) return false;
     if (this.stage === 'line' && this.node != null) { this.removeNode(m, this.node); return true; }
     if (this.stage === 'background' && this.bg != null) { this.removeBackground(m, this.bg); return true; }
-    if (this.stage === 'landmarks' && this.armLm) {
-      const id = this.armLm, lm = { ...(m.landmarks || {}) }; delete lm[id];
-      busy(null, async () => { const n = await this.edit(m.id, { landmarks: lm, skipped: [...new Set([...(m.skipped || []), id])] }); this.armLm = this.nextLandmark(n); this.ann.renderSide(); this.v.draw(); });
-      return true;
-    }
+    if (this.stage === 'landmarks' && this.armLm) { this.skipLandmark(m, this.armLm); return true; }
     if (this.station != null && m.widths) { this.skipWidth(m, this.station); return true; }
     return false;
   }
@@ -451,7 +452,7 @@ export class Measures {
   draw(g, v, S, text, show, recent) {
     const playing = this.v.playing, list = playing ? recent(this.list) : this.onFrame().map(m => [m, 0]);
     const small = (s, [x, y], color) => { g.font = '600 10px system-ui'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.85)'; g.strokeText(s, x, y); g.fillStyle = color; g.fillText(s, x, y); };
-    const editing = id => !playing && id === this.sel && (this.A.page === 'measure' || this.A.page === 'calibration');
+    const editing = id => !playing && id === this.sel && (this.A.page === 'measure' || this.A.page === 'camera');
     for (const [m, age] of list) {
       const key = `m:${m.id}`, sel = m.id === this.sel || key === this.ann.focus;
       if (this.tool?.mid === m.id) continue;          // being drawn again
@@ -484,7 +485,7 @@ export class Measures {
       if (labels) {
         const tip = pts[0] || (m.landmarks?.rostrum && S(m.landmarks.rostrum)), cal = m.kind === 'calibration';
         const val = cal && m.length_m != null ? ` ${fmt.dist(m.length_m)}${m.error_pct != null ? ` (${m.error_pct > 0 ? '+' : ''}${num(m.error_pct, 1)}%)` : ''}` : '';
-        if (tip) text(`${this.who(m)} ${this.title(m)}${val}`.trim(), [tip[0] + 12, tip[1] - 12], c);
+        if (tip) text(`${this.who(m)} ${this.title(m)}${val}`.trim(), [tip[0] + 12, tip[1] - 12], c, key);
       }
       g.restore();
     }
@@ -555,12 +556,11 @@ export class Measures {
     return [
       h('div', { class: 'row' }, h('select', { 'aria-label': 'Calibration object', onchange: e => { this.calObj = e.target.value; this.ann.renderSide(); } },
         this.T.calibration.map(c => h('option', { value: c.id, selected: c.id === cal?.id }, `${c.name}${c.known_m != null ? ` (${fmt.dist(c.known_m)})` : ''}`))),
-        h('button', { class: 'tool' + (t && !t.mid ? ' on' : ''), onclick: () => this.start('calibration') }, glyphEl('target', 4.5, '#ffffff'), h('kbd', {}, 'C'), 'Measure it'),
-        h('button', { class: 'link', onclick: () => this.A.goPage('definitions') }, 'Objects and lengths…')),
+        h('button', { class: 'tool' + (t && !t.mid ? ' on' : ''), onclick: () => this.start('calibration') }, glyphEl('target', 4.5, '#ffffff'), h('kbd', {}, 'C'), 'Measure it')),
       calWarning(this.A),
       t ? this.drawing(t) : m?.kind === 'calibration' ? this.panel(m) : null,
       this.listing('cal'), this.frames(),
-      h('p', { class: 'muted' }, 'Measure an object of known length (the calibration rod, the vessel’s beam) to check the scale: the difference from its known length is shown. Click an end to select a measurement; drag the ends to move them.')];
+      h('details', { class: 'more' }, h('summary', {}, 'Details'), h('p', {}, 'Measure an object of known length (the calibration rod, the vessel’s beam) on frames that show it, ideally near the middle of the picture and looking straight down: the difference from its known length is shown. Click an end to select a measurement; drag the ends to move them.'))];
   }
   /** Every body condition measurement (of every animal), or every calibration measurement, in time order. Clicking one goes to
    *  its frame and shows it there; Edit opens it. */
@@ -609,7 +609,11 @@ export class Measures {
     const kv = rows => h('table', { class: 'kv' }, rows.filter(Boolean).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, v))));
     const head = h('div', { class: 'row' }, h('b', { class: 'grow' }, `${this.who(m)} ${this.title(m)}`.trim(), h('span', { class: 'muted' }, ` · ${fmt.time(m.utc)} · frame ${m.frame}`)),
       m.kind === 'calibration' ? h('button', { onclick: () => this.redraw(m), title: 'Click the ends again' }, 'Redraw') : null,
-      h('button', { onclick: () => this.remove(m.id) }, 'Delete'), h('button', { class: 'primary', onclick: () => this.done() }, 'Done'));
+      ...(bc ? (() => { const i = STAGES.findIndex(([x]) => x === this.stage);
+        return [h('button', { disabled: i <= 0, title: 'The previous part', onclick: () => this.setStage(STAGES[i - 1][0]) }, '‹ Previous'),
+          h('button', { class: 'primary', disabled: i >= STAGES.length - 1, title: 'The next part (Enter)', onclick: () => this.setStage(STAGES[i + 1][0]) }, 'Next ›')]; })()
+        : [h('button', { onclick: () => this.remove(m.id) }, 'Delete'), h('button', { class: 'primary', onclick: () => this.done() }, 'Done')]));
+    const foot = h('div', { class: 'row', style: 'margin-top:8px' }, h('span', { class: 'grow' }), h('button', { onclick: () => this.remove(m.id) }, 'Delete'), h('button', { class: 'primary', onclick: () => this.done() }, 'Done'));
     const note = h('input', { type: 'text', placeholder: 'Note', value: m.note || '', 'aria-label': 'Note', style: 'width:100%', onkeydown: e => { if (e.key === 'Enter') e.target.blur(); },
       onchange: e => busy(e.target, () => this.edit(m.id, { note: e.target.value })) });
     if (m.kind === 'calibration') return h('div', { class: 'box on' }, head, kv([['Length', m.length_m == null ? (m.has_position ? '–' : 'no camera position') : fmt.dist(m.length_m)],
@@ -629,10 +633,12 @@ export class Measures {
     if (this.stage === 'landmarks') {
       body = [h('p', { class: 'hint' }, this.armLm ? `Click the ${this.lmName(this.armLm).toLowerCase()}. X if it can’t be seen; keys 1–8 choose another.` : 'All landmarks placed or skipped. Enter makes the midline from them.'),
         h('table', { class: 'marks' }, h('tr', {}, ['Landmark', '', 'Midline', ''].map(x => h('th', {}, x))), this.K.landmarks.map(l => { const has = (m.landmarks || {})[l.id], sk = (m.skipped || []).includes(l.id);
-          return h('tr', { class: this.armLm === l.id ? 'sel' : null }, h('td', {}, glyphEl('target', 4, LM_COLOR), h('kbd', {}, l.key), l.name), h('td', {}, has ? 'placed' : sk ? h('span', { class: 'muted' }, 'skipped') : '–'),
+          return h('tr', { class: this.armLm === l.id ? 'sel' : null }, h('td', {}, glyphEl('target', 4, LM_COLOR), h('kbd', {}, l.key), l.name), h('td', {}, has ? 'placed' : sk ? h('span', { class: 'tag fair', title: 'Skipped on purpose: it can’t be seen' }, 'skipped') : '–'),
             h('td', { style: 'text-align:center' }, this.K.midline_through.includes(l.id) ? h('input', { type: 'checkbox', checked: t.includes(l.id), 'aria-label': `Midline through the ${this.lmShort(l.id)}`,
               title: 'The midline runs through the ticked landmarks, from the first to the last', onchange: e => this.setThrough(m, l.id, e.target.checked) }) : null),
-            h('td', { class: 'acts' }, h('button', { class: this.armLm === l.id ? 'on' : null, onclick: () => this.armLandmark(l.id) }, has ? 'Move' : 'Place'), has || sk ? h('button', { 'aria-label': 'Remove', title: 'Remove', onclick: () => this.removeLandmark(m, l.id) }, '×') : null)); })),
+            h('td', { class: 'acts' }, h('button', { class: this.armLm === l.id ? 'on' : null, onclick: () => this.armLandmark(l.id) }, has ? 'Move' : 'Place'),
+              !has && !sk ? h('button', { title: 'It can’t be seen: mark it skipped on purpose (X)', onclick: () => this.skipLandmark(m, l.id) }, 'Skip') : null,
+              has || sk ? h('button', { 'aria-label': sk ? 'Undo skip' : 'Remove', title: sk ? 'Not skipped after all' : 'Remove', onclick: () => this.removeLandmark(m, l.id) }, '×') : null)); })),
         h('p', { class: 'muted' }, `The midline runs through the ticked landmarks: from the ${this.lmShort(t[0])} to the ${this.lmShort(t.at(-1))}${t.length > 2 ? `, through the ${t.slice(1, -1).map(x => this.lmShort(x)).join(' and ')}` : ''}. The first and last are needed.`)];
     } else if (this.stage === 'line') {
       const added = m.pts.filter(q => !this.isAnchor(m, q)).length;
@@ -675,7 +681,7 @@ export class Measures {
         h('p', { class: 'muted' }, `${Object.keys(g).length} of ${this.K.grades.length} graded.`)];
     }
     return h('div', { class: 'box on' }, head, animal, orient, what, stages, ...body,
-      h('p', { class: 'muted' }, m.complete ? 'Complete: its results are in Metrics.' : 'Its results are in Metrics once it has a midline and every grade.'), note);
+      h('p', { class: 'muted' }, m.complete ? 'Complete: its results are in Metrics.' : 'Its results are in Metrics once it has a midline and every grade.'), note, foot);
   }
 }
 

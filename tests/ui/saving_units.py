@@ -17,7 +17,7 @@ async def main():
         pg.on("dialog", lambda d: asyncio.ensure_future(d.accept("made by test")))
         await P.open_test_project()
         await js("__app.viewer.seek(61.5)"); await P.wait(1500)
-        await P.top("Export"); await P.wait(500); await pg.click('button:text-is("Export current frame…")')
+        await P.top("Export"); await P.wait(500); await pg.click('button:text-is("Export current frame…")'); await P.describe("None")
         box = 'dialog [aria-label="Folder path"]'
         await pg.wait_for_selector(box); await P.wait(500)
         await pg.fill(box, str(out)); await pg.press(box, "Enter"); await P.wait(600)

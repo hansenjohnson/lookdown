@@ -6,36 +6,39 @@ import { h, api, busy, toast, num, worldToPixel, MOD, fmt, info } from './util.j
 import { drawGlyph, glyphEl } from './glyphs.js';
 import { Follows, STATES } from './follow.js';
 import { Measures } from './measure.js';
+import { Markups } from './markup.js';
 import { vesselLane } from './vesselview.js';
 
 const HIT_PX = 10;
 const HOLD_S = 0.6;
 /** What can be shown on the video, each on its own for paused frames and for playing. */
-export const LAYERS = [['follow', 'Follow steps'], ['behaviors', 'Behaviors'], ['measurements', 'Measurements'], ['widths', 'Widths'], ['track', 'Track (nearby positions)'], ['labels', 'Labels']];
-export const DEFAULT_LAYERS = { on: true, pause: { follow: true, behaviors: true, measurements: true, widths: true, track: true, labels: true },
-  play: { follow: true, behaviors: true, measurements: true, widths: false, track: false, labels: false } };
+export const LAYERS = [['follow', 'Follow steps'], ['behaviors', 'Behaviors'], ['measurements', 'Measurements'], ['widths', 'Widths'], ['markup', 'Markup'], ['track', 'Track (nearby positions)'], ['labels', 'Labels']];
+export const DEFAULT_LAYERS = { on: true, pause: { follow: true, behaviors: true, measurements: true, widths: true, markup: true, track: true, labels: true },
+  play: { follow: true, behaviors: true, measurements: true, widths: false, markup: false, track: false, labels: false } };
 
 export class Annotate {
   constructor(A) {
     this.A = A; this.fid = null; this.animals = []; this.animal = null; this.hover = null; this.undos = [];
     this.filter = { animal: '', type: '' }; this.draft = null; this.focus = null; this.sel = null;
-    this.fol = new Follows(this); this.meas = new Measures(this);
+    this.fol = new Follows(this); this.meas = new Measures(this); this.mk = new Markups(this);
     A.viewer.overlay = (g, v) => this.draw(g, v);
     Object.assign(A.viewer.on, {
       down: (p, s) => this.down(p, s), drag: (g, p) => this.dragTo(g, p), release: (g, p, m) => this.release(g, p, m),
-      click: p => this.click(p), cancel: () => this.escape(),
+      click: p => this.click(p), cancel: () => this.escape(), dbl: () => { if (this.mode === 'markup' && this.mk.drawing()) this.mk.finish(); },
     });
   }
   // the project's definitions (the defaults for a moment with no project, as while the program restarts)
   get T() { return this.A.state?.project?.template || this.A.state?.default_template; }
   get v() { return this.A.viewer; }
-  get mode() { return this.A.page === 'measure' || this.A.page === 'calibration' ? 'measure' : this.A.page === 'follow' ? 'follow' : null; }
+  get mode() { return this.A.page === 'measure' || this.A.page === 'camera' ? 'measure' : this.A.page === 'follow' ? 'follow' : this.A.page === 'markup' ? 'markup' : null; }
+  /** Whether anything has been annotated in the flight open. */
+  hasAny() { return !!(this.animals.length || this.fol.list.length || this.fol.rows.length || this.fol.behs.length || this.meas.list.length || this.mk.list.length); }
   label(aid) { return this.animals.find(a => a.id === aid)?.label ?? '?'; }
 
   // ---------------------------------------------------------------- loading and saving
   async load() {
     const f = this.A.flight; this.fid = f?.id || null;
-    if (!f) { this.take({ animals: [], follows: [], steps: [], behaviors: [], measurements: [] }); return this.changed(true); }
+    if (!f) { this.take({ animals: [], follows: [], steps: [], behaviors: [], measurements: [], markups: [] }); return this.changed(true); }
     try {
       const r = await api(`flight/${f.id}/annotations`);
       if (this.fid !== f.id) return;
@@ -44,11 +47,13 @@ export class Annotate {
     this.changed(true);
   }
   take(r) {
-    this.animals = r.animals; this.fol.take(r); this.meas.take(r);
+    this.animals = r.animals; this.labels = r.labels || {}; this.fol.take(r); this.meas.take(r); this.mk.take(r);
     if (!this.animals.some(a => a.id === this.animal)) this.animal = this.animals[0]?.id || null;
   }
   /** One change on the server; everything comes back, worked out again. */
   async call(url, body = null, method = 'POST') {
+    const V = this.A.flight?.viewing;
+    if (V) throw new Error(`These are ${V.analyst}’s annotations, shown read only. Choose Your annotations at the top to change your own.`);
     const r = await api(url, body, method);
     this.take(r); this.told(); this.changed(); return r;
   }
@@ -95,6 +100,7 @@ export class Annotate {
   escape() {
     if (this.mode === 'measure' && this.meas.key({ key: 'Escape' })) return;
     if (this.mode === 'follow' && this.fol.key({ key: 'Escape' })) return;
+    if (this.mode === 'markup' && this.mk.key({ key: 'Escape' })) return;
     this.focus = null; this.sel = null; this.v.draw(); this.markTable();
   }
   /** A key press. Returns true if it was ours. Follow keys work in Follow, measuring keys in Measure. */
@@ -102,42 +108,60 @@ export class Annotate {
     const k = e.key.toLowerCase();
     if ((e.metaKey || e.ctrlKey) && k === 'z') { this.undo(); return true; }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    if (this.A.horizonPick && (k === 'enter' || k === 'escape' || k === 'backspace')) { this.A.horizonKey(k); return true; }
     if (k === 'l' && !e.shiftKey && !(this.mode === 'follow' && this.fol.active && this.fol.T.behaviors.some(b => b.key === 'l'))) { this.A.toggleLayers(); return true; }
     if (this.mode === 'follow' && this.fol.key(e)) return true;
     if (this.mode === 'measure' && this.meas.key(e)) return true;
+    if (this.mode === 'markup' && this.mk.key(e)) return true;
     if (k === 'escape' && (this.focus || this.sel)) { this.escape(); return true; }
     return false;
   }
 
   // ---------------------------------------------------------------- pointer
-  handles() { return this.mode === 'follow' ? this.fol.handles() : this.mode === 'measure' ? this.meas.handles() : []; }
+  handles() { return this.mode === 'follow' ? this.fol.handles() : this.mode === 'measure' ? this.meas.handles() : this.mode === 'markup' ? this.mk.handles() : []; }
   down(p, s) {
+    if (this.mode === 'markup' && this.mk.draft?.step === 2) return null;            // a click places a point
     if (this.mode === 'measure' && (this.meas.tool || this.meas.armLm)) return null;        // a click places, not grabs
     if (this.mode === 'measure') { const k = this.meas.hitSkip(p, s); if (k != null) return { id: 'skipx', k }; }
     if (this.mode === 'follow' && this.fol.arm) return null;
     let best = null, bd = HIT_PX;
     for (const hd of this.handles()) { const d = Math.hypot(hd.p[0] - p[0], hd.p[1] - p[1]) * s; if (d < bd) { bd = d; best = hd; } }
-    if (!best) return null;
+    if (!best) {                // a saved annotation's label: dragged to where it can be read
+      const b = !this.v.playing && [...(this.labelBoxes || [])].reverse().find(q => p[0] >= q.x0 && p[0] <= q.x1 && p[1] >= q.y0 && p[1] <= q.y1);
+      return b ? { id: 'label', key: b.key, start: p, orig: this.labels?.[b.key] || null } : null;
+    }
     if (best.id === 'step') return { id: 'step', i: best.i };
+    if (best.id === 'mk') return this.mk.grab(best);
     return this.meas.grab(best);
   }
   dragTo(g, p) {
     if (g.id === 'skipx') return;
+    if (g.id === 'label') { const o = g.orig || [0, 0]; (this.labels ||= {})[g.key] = [o[0] + p[0] - g.start[0], o[1] + p[1] - g.start[1]]; g.moved = true; return this.v.draw(); }
     p = [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100];
     if (g.id === 'step') return this.fol.drag(g.i, p);
+    if (g.id === 'mk') return this.mk.drag(g, p);
     this.meas.drag(g, p);
   }
   release(g, p, moved) {
+    if (g.id === 'label') {
+      if (!moved || !g.moved) return;
+      const now = this.labels[g.key], put = off => this.call(`flight/${this.fid}/labels`, { key: g.key, off }, 'PUT');
+      const back = g.orig;
+      return busy(null, async () => { await put(now.map(x => Math.round(x * 10) / 10)); this.remember(() => put(back)); });
+    }
     if (g.id === 'step') return this.fol.picked(g.i, moved);
     if (g.id === 'skipx') { if (!moved) this.meas.skipWidth(this.meas.get(this.meas.sel), g.k); return; }
+    if (g.id === 'mk') return this.mk.release(g, p, moved);
     this.meas.release(g, p, moved);
   }
   click(p) {
+    if (this.A.horizonPick) { this.A.horizonPick.pts.push(p.map(x => Math.round(x * 100) / 100)); this.v.draw(); this.renderSide(); return; }      // Fit to horizon
     if (this.mode === 'follow' && this.fol.active) return this.fol.click(p);
     if (this.mode === 'measure') return this.meas.click(p);
+    if (this.mode === 'markup') return this.mk.click(p);
     if (this.focus || this.sel) { this.focus = null; this.sel = null; this.v.draw(); }
   }
-  cursor(p) { this.hover = p; if (this.meas.cursorMoved() || this.fol.arm?.pts) this.v.draw(); }
+  cursor(p) { this.hover = p; if (this.meas.cursorMoved() || this.mk.cursorMoved() || this.fol.arm?.pts) this.v.draw(); }
 
   // ---------------------------------------------------------------- drawing on the frame
   /** Whether a layer of annotations shows on the video now (paused or playing). With annotations hidden (L) nothing does.
@@ -151,7 +175,23 @@ export class Annotate {
   draw(g, v) {
     if (!this.A.state?.project || !this.T) return;
     const pose = this.v.pose, S = ([x, y]) => [v.x + x * v.s, v.y + y * v.s], trail = this.A.ui?.trail_s ?? 15, playing = this.v.playing;
-    const text = (s, [x, y], color) => { g.font = '600 12px system-ui'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeText(s, x, y); g.fillStyle = color; g.fillText(s, x, y); };
+    // a label: outlined in round joins (mitered ones spike out of letters such as M and V). With a key (a saved annotation's),
+    // it can be dragged: its offset, in the original's pixels, is kept with the flight's annotations, joined by a thin line
+    this.labelBoxes = [];
+    const text = (s, [x, y], color, key) => {
+      g.save(); g.font = '600 12px system-ui'; g.lineJoin = 'round'; g.miterLimit = 2;
+      const off = key && this.labels?.[key];
+      if (off) {
+        const x1 = x + off[0] * v.s, y1 = y + off[1] * v.s;
+        if (Math.hypot(x1 - x, y1 - y) > 6) {
+          g.globalAlpha = 0.7; g.strokeStyle = color; g.lineWidth = 1; g.beginPath(); g.moveTo(x - 6, y + 4); g.lineTo(x1, y1 - 4); g.stroke(); g.globalAlpha = 1;
+        }
+        x = x1; y = y1;
+      }
+      g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.8)'; g.strokeText(s, x, y); g.fillStyle = color; g.fillText(s, x, y);
+      if (key && !this.exporting) { const w = g.measureText(s).width; this.labelBoxes.push({ key, x0: (x - v.x) / v.s, y0: (y - 13 - v.y) / v.s, x1: (x + w - v.x) / v.s, y1: (y + 4 - v.y) / v.s }); }
+      g.restore();
+    };
     const show = (layer, key) => this.show(layer, key);
     // where each animal was in nearby seconds (its step positions), put into this frame through the logs
     if (trail > 0 && pose?.position && !playing && show('track')) {
@@ -168,6 +208,14 @@ export class Annotate {
       }
     }
     this.meas.draw(g, v, S, text, show, list => this.recent(list));
+    this.mk.draw(g, v, S, text, show);
+    const hp = this.A.horizonPick;            // Fit to horizon: the points marked along the real horizon
+    if (hp?.pts.length) {
+      const q = hp.pts.map(S);
+      g.save(); for (const [cl, w] of [['rgba(0,0,0,.7)', 4], ['#7fffd4', 2]]) { g.strokeStyle = cl; g.lineWidth = w; g.beginPath(); q.forEach((a, i) => i ? g.lineTo(...a) : g.moveTo(...a)); g.stroke(); }
+      q.forEach(a => drawGlyph(g, 'target', ...a, 5, '#7fffd4')); g.restore();
+      text('Real horizon', [q[0][0] + 8, q[0][1] - 10], '#7fffd4');
+    }
     this.fol.draw(g, v, S, text, show);
     // behaviors at this frame (or in the last moment while playing), in the corner
     const now = this.v.clip ? (this.A.utc0(this.v.clip) ?? null) : null; let row = 0;
@@ -200,7 +248,7 @@ export class Annotate {
 
   // ---------------------------------------------------------------- what changed
   changed(all = false) {
-    this.v.draw(); this.renderHere(); this.renderTable(); this.A.annChanged?.(all);
+    this.v.draw(); this.renderHere(); this.renderTable(); this.A.annChanged?.(all); this.A.refreshStatus?.();
     if (this.A.page === 'metrics') { clearTimeout(this.mt); this.mt = setTimeout(() => this.renderMetrics(), 300); }
     this.renderSide();
   }
@@ -208,7 +256,7 @@ export class Annotate {
   /** On a new frame: what depends on the frame on screen. */
   renderHere() {
     this.fol.tick();
-    if (this.mode === 'measure' && this.lastFrame !== this.v.frame) { this.lastFrame = this.v.frame; if (!this.v.playing) this.A.side(); }
+    if ((this.mode === 'measure' || this.mode === 'markup') && this.lastFrame !== this.v.frame) { this.lastFrame = this.v.frame; if (!this.v.playing) this.A.side(); }
   }
 
   // ---------------------------------------------------------------- shared by both tabs
@@ -260,13 +308,20 @@ export class Annotate {
   go(x, show = false, open = true) {
     if (x.vessel) return this.A.goUTC(x.vessel.utc);          // a fix of the vessel's track: that moment
     if (x.step || x.interval) return this.goStep(x.step || x.interval, show, open);
+    if (x.markup) {           // a markup: its frame, picked out in the Markup tab's list
+      const m = x.markup; this.lastPicked = 'markup'; this.focus = this.sel = 'k:' + m.id;
+      this.A.goClip(m.clip, m.media_s + 0.0002);
+      if (open && this.A.page === 'markup' && this.mk.sel) this.mk.sel = m.id;      // a box already open follows; otherwise only look (Edit opens it)
+      if (show && this.A.page !== 'markup') this.A.goPage('markup'); else this.renderSide();
+      this.A.timeline?.setMarks(this.events()); this.v.draw(); return this.showPicked();
+    }
     const it = x.beh || x.meas, isB = !!x.beh;
     this.lastPicked = isB ? 'behavior' : 'measurement';
     this.focus = isB ? 'b:' + it.id : 'm:' + it.id; this.sel = this.focus;
     this.A.goClip(it.clip, it.media_s + 0.0002);
     if (!isB && open) { this.meas.sel = it.id; this.meas.stage = it.type === 'body_condition' ? this.meas.stage || (it.pts.length >= 2 ? 'line' : 'landmarks') : null; }
     if (!isB && !open && this.meas.sel !== it.id) this.meas.done();          // only looking: its frame, with it shown
-    const own = isB ? 'follow' : it.kind === 'calibration' ? 'calibration' : 'measure';
+    const own = isB ? 'follow' : it.kind === 'calibration' ? 'camera' : 'measure';
     if (isB && it.follow) this.fol.tableFor = it.follow;          // a behavior shows in its follow's step table
     if (show && this.A.page !== own) this.A.goPage(own);
     else this.renderSide();
@@ -309,7 +364,7 @@ export class Annotate {
       h('table', { class: 'defs' }, F.parts.map(p => h('tr', {}, h('td', {}, color(p)), h('td', {}, p.name), h('td', {}, h('kbd', {}, p.key)))),
         h('tr', {}, h('td', {}, color(F.heading)), h('td', {}, 'Heading line'), h('td', {}, h('kbd', {}, 'H')))),
       h('div', { class: 'field' }, h('span', {}, 'Position from'), h('select', { 'aria-label': 'Position order', onchange: e => { F.position_order = e.target.value.split(','); } },
-        [['blowholes', 'rostrum', 'fluke_notch'], ['rostrum', 'blowholes', 'fluke_notch']].map(o => h('option', { value: o.join(','), selected: o.join(',') === F.position_order.join(',') },
+        [['blowholes', 'rostrum', 'approximate'], ['rostrum', 'blowholes', 'approximate']].map(o => h('option', { value: o.join(','), selected: o.join(',') === F.position_order.join(',') },
           o.map(x => F.parts.find(p => p.id === x).name.toLowerCase()).join(', then '))))),
       h('h4', {}, 'Behaviors', info('Keys A Z V 1–5 H N G L are taken while following.')),
       h('table', { class: 'defs' }, F.behaviors.map((r, i) => h('tr', {}, h('td', {}, color(r)),
@@ -317,12 +372,6 @@ export class Annotate {
         h('td', {}, h('input', { type: 'text', value: r.key || '', maxLength: 1, style: 'width:2.2em', 'aria-label': 'Key', oninput: e => { r.key = e.target.value; } })),
         h('td', {}, r.id === 'other' ? h('span', { class: 'muted' }, 'named each time') : h('button', { 'aria-label': 'Remove', onclick: () => { F.behaviors.splice(i, 1); this.renderSide(); } }, '×'))))),
       h('button', { onclick: () => { F.behaviors.splice(Math.max(0, F.behaviors.length - 1), 0, { name: 'New behavior', key: '', color: '#cccccc' }); this.renderSide(); } }, 'Add a behavior'),
-      h('h3', {}, 'Calibration objects'),
-      h('table', { class: 'defs' }, M.calibration.map((c, i) => h('tr', {},
-        h('td', {}, h('input', { type: 'text', value: c.name, 'aria-label': 'Name', oninput: e => { c.name = e.target.value; } })),
-        h('td', {}, num_(c.known_m, v => { c.known_m = v; }, { step: '0.001', min: '0', placeholder: 'known m', 'aria-label': 'Known length (m)' }), ' m'),
-        h('td', {}, h('button', { 'aria-label': 'Remove', onclick: () => { M.calibration.splice(i, 1); this.renderSide(); } }, '×'))))),
-      h('button', { onclick: () => { M.calibration.push({ name: 'New object', known_m: null }); this.renderSide(); } }, 'Add an object'),
       h('h3', {}, 'Body condition', info('As in CollatriX. Volume: frustums between neighboring widths; 0% and 100% count as the ends of the body (zero width). SA: the outline from above over the range, from a parabola fitted to the widths or from trapezoids. BAI = SA / (length of the range)² × 100. Skipped widths are filled in from their neighbors for volume and trapezoids.')),
       h('div', { class: 'field' },
         h('span', {}, 'Widths every'), h('select', { 'aria-label': 'Width spacing', onchange: e => { M.width_step_pct = +e.target.value; } }, [2, 2.5, 4, 5, 10, 12.5, 20].map(x => h('option', { value: String(x), selected: x === M.width_step_pct }, `${x}% of length`))),
@@ -409,7 +458,7 @@ export class Annotate {
     const out = S.animals.map(g => h('div', { class: 'box metric' },
       h('b', {}, `Animal ${g.animal}: ${K.animal_measures.find(d => d.id === g.type)?.name ?? g.type}${shape(g)}`),
       h('p', { class: 'muted' }, `${g.n} measured${g.type === 'body_condition' && S.exclude_grade && (g.n_used < g.n || g.n_used_body < g.n || g.n_used_landmarks < g.n)
-        ? `. Leaving out grades of ${S.exclude_grade} or poorer that bear on each: ${g.n_used} used for length, ${g.n_used_body} for widths and body condition, ${g.n_used_landmarks} for landmarks` : ''}${g.incomplete ? `. ${g.incomplete} not complete (no midline, or not every grade), left out` : ''}.`),
+        ? `. Metrics relying on categories graded ${S.exclude_grade === 3 ? '3' : `${S.exclude_grade} or 3`} were not calculated: ${g.n_used} used for length, ${g.n_used_body} for widths and body condition, ${g.n_used_landmarks} for landmarks` : ''}${g.incomplete ? `. ${g.incomplete} not complete (no midline, or not every grade), left out` : ''}.`),
       h('table', { class: 'kv' }, [[g.type !== 'body_condition' || g.body_condition || !g.length_from ? 'Length' : `Length, ${lmn(g.length_from)} to ${lmn(g.length_to)}`, sd(g.length_m)],
         ...(g.body_condition ? [['Body volume', sd(g.volume_m3, x => `${n2(x)} m³`)], ['Surface area', sd(g.sa_m2, x => `${n2(x)} m²`)], ['Body area index', sd(g.bai, n2)]] : []),
         ...(g.type === 'body_condition' ? [['Rostrum–blowholes', sd(g.rostrum_to_blowholes_m)], ['Eye width', sd(g.eye_width_m)], ['Fluke span', sd(g.fluke_span_m)],
@@ -419,7 +468,7 @@ export class Annotate {
         g.widths.map(w => h('tr', {}, h('td', {}, `${num(w.pct, 1)}%`), h('td', {}, fmt.dist(w.width_m.mean)), h('td', {}, num(w.pct_of_length.mean, 1)), h('td', {}, String(w.width_m.n)))))) : null));
     for (const c of S.calibration) out.push(h('div', { class: 'box metric' }, h('b', {}, `Calibration: ${c.name}`),
       h('table', { class: 'kv' }, h('tr', {}, h('td', {}, 'Length'), h('td', {}, sd(c.length_m))),
-        h('tr', {}, h('td', {}, 'Against known'), h('td', {}, c.known_m == null ? 'no known length (Settings › Annotations)' : `${fmt.dist(c.known_m)}: ${num(c.error_pct.mean, 1)}% off on average${c.error_pct.sd != null ? ` (spread ${num(c.error_pct.sd, 1)}%)` : ''}`)))));
+        h('tr', {}, h('td', {}, 'Against known'), h('td', {}, c.known_m == null ? 'no known length (Setup › Camera › Calibration)' : `${fmt.dist(c.known_m)}: ${num(c.error_pct.mean, 1)}% off on average${c.error_pct.sd != null ? ` (spread ${num(c.error_pct.sd, 1)}%)` : ''}`)))));
     return out.length ? out : [h('p', { class: 'muted' }, 'Nothing measured yet: Annotate › Body Condition and Calibration.')];
   }
 
@@ -438,6 +487,10 @@ export class Annotate {
     });
     const cal = this.meas.list.filter(m => m.kind === 'calibration' && m.utc != null);
     if (cal.length) lanes.push({ id: 'calibration', label: 'Calibration', title: 'Calibration', rows: [{ id: 'marks', label: 'Objects', marks: cal.map(m => this.tlMeas(m)) }] });
+    const mk = this.mk.list.filter(m => m.utc != null);
+    if (mk.length) lanes.push({ id: 'markup', label: 'Markup', title: 'Markup', rows: [{ id: 'marks', label: 'Markup', marks: mk.map(m => ({
+      u0: m.utc, ...(m.end_utc != null ? { u1: m.end_utc } : {}), color: this.mk.catOf(m).color, shape: 'circle', it: { markup: m }, selected: m.id === this.mk.sel,
+      label: `${this.mk.label(m)} ${this.mk.catOf(m).name}${m.text ? ` · ${m.text.slice(0, 50)}` : ''}${this.mk.value(m) ? ` · ${this.mk.value(m)}` : ''}${m.status === 'open' ? ' · open' : ''}` })) }] });
     const vl = vesselLane(this.A); if (vl) lanes.push(vl);
     return { lanes, marks: [] };
   }
