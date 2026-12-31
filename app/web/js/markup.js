@@ -44,6 +44,16 @@ export class Markups {
   get(id) { return this.list.find(m => m.id === id) || null; }
   label(m) { return m.label || `M${m.n || '?'}`; }
   onFrame() { const v = this.v; return v.clip && v.frame != null ? this.list.filter(m => m.clip === v.clip.id && m.frame === v.frame && m.shape !== 'clip') : []; }
+  /** Markups drawn on the other video filmed with this one (thermal, or RGB) at this moment, translated: [{m, pts}]. */
+  translated() {
+    const v = this.v, c = v.clip; if (!c || v.frame == null) return [];
+    const half = c.media?.fps ? 0.5 * c.media.fps[1] / c.media.fps[0] : 0.02;
+    const out = [];
+    for (const m of this.list) for (const w of m.views || []) if (w.clip === c.id && Math.abs(w.media_s - v.t) <= half + 1e-4) out.push({ m, pts: w.pts });
+    return out;
+  }
+  /** Which video a markup was drawn on, in a word, when the flight has thermal videos. */
+  videoOf(m) { return m.sensor === 'thermal' ? 'thermal' : this.A.flight?.clips.some(c => c.thermal) ? 'RGB' : ''; }
   /** Clips that cover the moment on screen: named in the picture's corner. */
   spanning() {
     const u = this.v.pose?.utc; if (u == null) return [];
@@ -239,6 +249,12 @@ export class Markups {
       for (const [a, b] of segs) { const d = segDist(p, a, b) * s; if (d < bd) { bd = d; best = m; } }
       if (m.shape === 'polygon' && pts.length >= 3 && inside(p, pts) && !best) best = m;
     }
+    for (const { m, pts } of this.translated()) {         // drawn on the other video: selected here, changed there
+      for (const q of pts) { const d = near(q, p); if (d < bd) { bd = d; best = m; } }
+      const segs = m.shape === 'polygon' ? pts.map((q, i) => [q, pts[(i + 1) % pts.length]]) : pts.slice(1).map((q, i) => [pts[i], q]);
+      for (const [a, b] of segs) { const d = segDist(p, a, b) * s; if (d < bd) { bd = d; best = m; } }
+      if (m.shape === 'polygon' && pts.length >= 3 && inside(p, pts) && !best) best = m;
+    }
     return best;
   }
   /** The selected markup's points, to drag. */
@@ -271,6 +287,22 @@ export class Markups {
         text(words, [at[0] + 10, at[1] - 10], c, key);
       }
     }
+    // markups drawn on the other video filmed with this one, translated through the two cameras: dashed, and only to look at
+    if (!this.v.playing && this.v.clip) {
+      const [W, H] = this.v.size, from = this.v.clip.sensor === 'thermal' ? 'RGB' : 'thermal';
+      g.save(); g.beginPath(); g.rect(v.x, v.y, W * v.s, H * v.s); g.clip();
+      for (const { m, pts: raw } of this.translated()) {
+        const key = 'k:' + m.id, sel = m.id === this.sel || key === this.ann.focus;
+        if (!sel && !show('markup', key)) continue;
+        const c = this.catOf(m).color, pts = raw.map(S);
+        g.save(); g.globalAlpha = 0.85; this.shape(g, m.shape, pts, c, sel, false, true); g.restore();
+        if (show('labels', key) || sel) {
+          const at = pts.reduce((a, q) => q[1] < a[1] ? q : a, pts[0]);
+          text([this.label(m), `from ${from}`, m.text.split('\n')[0].slice(0, 30)].filter(Boolean).join(' · '), [at[0] + 10, at[1] - 10], c);
+        }
+      }
+      g.restore();
+    }
     // clips that cover this moment, in the corner
     if (!this.v.playing) this.spanning().forEach((m, i) => { if (show('markup', 'k:' + m.id)) text(`${this.label(m)} ${this.catOf(m).name}${m.text ? `: ${m.text.slice(0, 40)}` : ''}`, [v.x + 12, v.y + v.s * this.v.size[1] - 40 - 18 * i], this.catOf(m).color); });
     // one being drawn (or described), with its length or area so far
@@ -289,7 +321,7 @@ export class Markups {
       }
     }
   }
-  shape(g, shape, pts, c, sel, drawing = false) {
+  shape(g, shape, pts, c, sel, drawing = false, dashed = false) {
     if (!pts.length) return;
     g.save();
     if (shape === 'polygon' && pts.length >= 3) {
@@ -297,12 +329,12 @@ export class Markups {
     }
     if (pts.length >= 2) {
       for (const [cl, w] of [['rgba(0,0,0,.75)', sel ? 5 : 4], [c, sel ? 2.4 : 1.7]]) {
-        g.strokeStyle = cl; g.lineWidth = w; if (drawing) g.setLineDash([6, 4]);
+        g.strokeStyle = cl; g.lineWidth = w; if (drawing || dashed) g.setLineDash(dashed ? [7, 4] : [6, 4]);
         g.beginPath(); pts.forEach((q, i) => i ? g.lineTo(...q) : g.moveTo(...q)); if (shape === 'polygon' && !drawing) g.closePath(); g.stroke(); g.setLineDash([]);
       }
     }
-    if (shape === 'point') drawGlyph(g, 'circle', ...pts[0], sel ? R + 1 : R, c, { ring: sel });
-    else if (sel || drawing) pts.forEach(q => drawGlyph(g, 'circle', ...q, 3.5, c));
+    if (shape === 'point') drawGlyph(g, 'circle', ...pts[0], sel ? R + 1 : R, c, { ring: sel || dashed });
+    else if ((sel && !dashed) || drawing) pts.forEach(q => drawGlyph(g, 'circle', ...q, 3.5, c));
     g.restore();
   }
 
@@ -393,7 +425,10 @@ export class Markups {
       (m.saves || []).length ? h('div', {}, h('b', {}, 'Saved as'), h('table', { class: 'kv saves' }, m.saves.map(x => h('tr', {},
         h('td', { class: 'mono nowrap' }, new Date(x.at * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })),
         h('td', { title: [x.path, ...(x.files || [])].join('\n') }, fileName(x.path), h('span', { class: 'muted' }, ` by ${x.by || '?'}`)))))) : null,
-      h('p', { class: 'muted' }, `By ${m.annotator || '?'}. `, ['point', 'path', 'polygon'].includes(m.shape) && m.clip === this.v.clip?.id && m.frame === this.v.frame ? 'Drag its points to move them.' : ''),
+      ['point', 'path', 'polygon'].includes(m.shape) && m.views?.length && m.clip !== this.v.clip?.id
+        ? h('div', { class: 'row note' }, h('span', { class: 'grow' }, `Drawn on the ${this.videoOf(m)} video; shown here translated (dashed). Change it there.`),
+          h('button', { onclick: () => this.goTo(m) }, `Show the ${this.videoOf(m)} video`)) : null,
+      h('p', { class: 'muted' }, `By ${m.annotator || '?'}${this.videoOf(m) && ['point', 'path', 'polygon'].includes(m.shape) ? `, on the ${this.videoOf(m)} video` : ''}. `, ['point', 'path', 'polygon'].includes(m.shape) && m.clip === this.v.clip?.id && m.frame === this.v.frame ? 'Drag its points to move them.' : ''),
       h('div', { class: 'row' },
         h('button', { onclick: () => { this.goTo(m); this.redraw(m); } }, m.shape === 'frame' ? 'Another frame' : m.shape === 'clip' ? 'Change start and end' : 'Redraw'),
         h('button', { disabled: clipBusy(), title: `Save this ${file} as a file (${imageryNote(this.A, file)}); the markup keeps a record`, onclick: e => busy(e.target, () => this.saveFile(m)) }, `Save ${file}…`),
@@ -421,7 +456,8 @@ export class Markups {
         shown.map(m => { const c = this.catOf(m);
           return h('tr', { class: (m.id === this.sel ? 'sel ' : '') + (here.has(m.id) ? 'cur ' : '') + (this.ann.focus === 'k:' + m.id ? 'picked' : ''), style: 'cursor:pointer',
             title: `Go to it (Edit to change it). By ${m.annotator || '?'}${m.saves?.length ? `; saved as ${m.saves.map(x => fileName(x.path)).join(', ')}` : ''}`, onclick: () => this.look(m) },
-            h('td', {}, h('b', {}, this.label(m))), h('td', {}, SHAPE_NAME[m.shape] || m.shape),
+            h('td', {}, h('b', {}, this.label(m))), h('td', { class: 'nowrap' }, SHAPE_NAME[m.shape] || m.shape,
+              ['point', 'path', 'polygon'].includes(m.shape) && this.videoOf(m) ? h('span', { class: 'muted' }, ` · ${this.videoOf(m)}`) : null),
             h('td', { class: 'nowrap' }, h('span', { class: 'swatch', style: `background:${c.color}` }), ' ', c.name),
             h('td', { class: 'mono' }, fmt.time(m.utc, 0)),
             h('td', {}, m.text ? m.text.slice(0, 50) : ''),

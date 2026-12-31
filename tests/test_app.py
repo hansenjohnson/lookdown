@@ -524,6 +524,32 @@ def test_annotating_a_thermal_video(tmp_path, make_video):
             st = await (await c.get("/api/state")).json()
             th = st["project"]["flights"][0]["clips"][0]["thermal"]
             assert th["play"]["ready"] and th["missing"] is False
+            # a markup drawn on the thermal video shows on the RGB video too: its middle on the middle, as the lenses say
+            wid = rec["clips"][0]["id"]
+            r = await c.post(f"/api/flight/{rec['id']}/markups", json={"shape": "polygon", "clip": tid, "frame": 30, "media_s": 1.0,
+                                                                      "pts": [[160, 128], [200, 128], [200, 160]]})
+            mk = (await r.json())["markups"][0]
+            assert mk["sensor"] == "thermal" and mk["views"][0]["clip"] == wid and mk["views"][0]["sensor"] == "wide"
+            v = mk["views"][0]["pts"]
+            assert abs(v[0][0] - 192) < 0.01 and abs(v[0][1] - 108) < 0.01
+            k = F.camera(wc).f / F.camera(tc).f                   # a thermal pixel is this many wide ones, near the middle
+            assert abs((v[1][0] - v[0][0]) - 40 * k) < 0.5
+            # aligned from pairs clicked in both videos: the thermal camera turned a degree right
+            from app import align
+            A = align.matrix(1.0, 0, 0)
+            pairs = [[t, list(F.camera(wc).project(A @ F.camera(tc).ray(*t)))] for t in ([60, 60], [260, 70], [160, 200])]
+            for t, w in pairs:
+                r = await c.post(f"/api/flight/{rec['id']}/thermal-align", json={"clip": wid, "media_s": 1.0, "wide": w, "thermal": t})
+                assert r.status == 200, await r.text()
+            al = p.record(rec["id"])["thermal_align"]
+            assert abs(al["yaw_deg"] - 1.0) < 0.01 and al["rms_px"] < 0.05 and len(al["pairs"]) == 3
+            mk = (await (await c.get(f"/api/flight/{rec['id']}/annotations")).json())["markups"][0]
+            assert abs(mk["views"][0]["pts"][0][0] - (192 + F.camera(wc).f * np.tan(np.radians(1.0)))) < 0.2
+            assert (await c.post(f"/api/flight/{rec['id']}/thermal-align", json={"clip": tid, "wide": [1, 1], "thermal": [1, 1]})).status == 400
+            assert (await c.delete(f"/api/flight/{rec['id']}/thermal-align/0")).status == 200
+            assert len(p.record(rec["id"])["thermal_align"]["pairs"]) == 2
+            assert (await c.delete(f"/api/flight/{rec['id']}/thermal-align")).status == 200
+            assert p.record(rec["id"])["thermal_align"] is None
     asyncio.run(go())
 
 

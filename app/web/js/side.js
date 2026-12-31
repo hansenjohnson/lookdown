@@ -296,6 +296,7 @@ export function cameraTab(A) {
     more(by ? (auto ? `The share of width used is chosen by each clip’s frame rate (${rule}).` : 'The share of width used is set for this flight, for every clip. Empty it to choose it by frame rate again.') +
       (clip ? ` ${clip.name}: ${clip.media.width}×${clip.media.height} at ${num(fps, 2)} fps, so ${used}.` : '') : null, f.camera ? null : P.camera_note),
     P.thermal && thermalLens(P, f),
+    f.clips.some(c => c.thermal) && alignBox(A),
     heightSection(A),
     h('h2', { style: 'margin-top:20px' }, 'Heading'),
     h('div', { class: 'field' }, h('span', {}, 'The log’s heading is'), h('select', { onchange: e => save({ heading_ref: e.target.value || null }) },
@@ -307,6 +308,41 @@ export function cameraTab(A) {
     more('Go to a frame that shows the horizon and tick Guides under the picture. The lines come from the logs: the yellow one should lie on the horizon, and the orange one should run down the sun’s glint.'),
     horizonFit(A),
     calibrationSection(A)];
+}
+
+/** RGB–thermal alignment: the same feature clicked in a clip's RGB video and then its thermal video, a few times, gives how
+ *  the thermal camera is turned against the wide one (and how wide it sees). It places markups drawn on one video on the
+ *  other, and thermal positions on the water. */
+function alignBox(A) {
+  const f = A.flight, al = f.thermal_align, pairs = al?.pairs || [], pick = A.alignPick;
+  const others = A.state.project.flights.filter(x => x.id !== f.id && x.platform === f.platform && x.clips.some(c => c.thermal) && !(x.thermal_align?.pairs || []).length);
+  const start = () => {
+    if (!A.clip?.thermal) return toast('Open a clip that has a thermal video first.');
+    if (A.viewer.playing) A.viewer.pause();
+    A.alignPick = { step: 'wide', clip: A.cid, t: A.viewer.t, wide: null };
+    if (A.ui.view === 'thermal') A.setView('wide'); else { A.side(); A.viewer.draw(); }
+    toast('Click a sharp feature in the RGB video: a corner of the vessel, a buoy, a whale’s blowholes.');
+  };
+  const way = (x, pos, neg) => Math.abs(x) < 0.005 ? `0° ${pos}` : `${num(Math.abs(x), 2)}° ${x > 0 ? pos : neg}`;
+  return h('div', { class: 'box', id: 'thermal-align' },
+    h('div', { class: 'row' }, h('b', { class: 'grow' }, 'RGB–thermal alignment',
+      info('The two cameras sit side by side on the gimbal, but the published lenses don’t say exactly how the thermal camera is turned against the wide one (often about a degree: tens of pixels in a 4K picture), or exactly how wide it sees. Click the same sharp feature in the RGB video and then in the thermal video, at the same moment, a few times, spread across the thermal picture. One pair gives its turn left-right and up-down; two, its roll; three or more, its field of view too. The alignment places markups drawn on one video on the other, and thermal positions on the water. It counts as setup (Setup › Review).')),
+      pick ? null : h('button', { onclick: start }, 'Mark a pair here')),
+    pick ? h('div', { class: 'note' }, h('p', {}, pick.step === 'wide' ? 'Click a sharp feature in the RGB video.' : 'Now click the same feature in the thermal video.'),
+      h('div', { class: 'row' }, h('button', { onclick: () => A.alignKey('escape') }, 'Cancel'))) : null,
+    al ? h('p', {}, `Against the RGB camera, the thermal camera points ${way(al.yaw_deg, 'right', 'left')} and ${way(al.pitch_deg, 'up', 'down')}, rolled ${way(al.roll_deg, 'clockwise', 'counterclockwise')}`,
+      al.solved?.includes('scale') ? `, and sees ${Math.abs(al.scale - 1) < 0.0005 ? 'as wide as published' : `${num(Math.abs(1 / al.scale - 1) * 100, 1)}% ${al.scale > 1 ? 'narrower' : 'wider'} than published`}` : '', pairs.length ? `, from ${pairs.length} pair${pairs.length === 1 ? '' : 's'}` : '',
+      al.copied_from ? `, from ${al.copied_from}` : '', '.', pairs.length > 1 ? h('span', { class: 'muted' }, ` Fits within ${num(al.rms_px, 1)} RGB pixels.`) : null)
+      : h('p', { class: 'muted' }, 'Not aligned: the published lenses are used, so markups shown on the other video may be some way off.'),
+    al?.scale_dropped ? h('p', { class: 'note' }, 'The pairs disagree about the field of view, so it was left as published: check each pair was the same feature.') : null,
+    pairs.length ? h('table', { class: 'kv' }, pairs.map((q, i) => h('tr', {},
+      h('td', {}, h('button', { class: 'link', onclick: () => A.goClip(q.clip, q.media_s + 0.0002) }, `${f.clips.find(c => c.id === q.clip)?.name || '?'} at ${num(q.media_s, 1)} s`)),
+      h('td', { class: 'muted' }, al?.per_pair?.[i] != null && pairs.length > 1 ? `off by ${num(al.per_pair[i], 1)} px` : ''),
+      h('td', {}, h('button', { 'aria-label': 'Remove this pair', title: 'Remove this pair', onclick: e => busy(e.target, async () => A.update(await api(`flight/${f.id}/thermal-align/${i}`, null, 'DELETE'))) }, '×'))))) : null,
+    h('div', { class: 'row' },
+      pairs.length && others.length ? h('button', { title: `Give this alignment to the ${others.length} other flight${others.length === 1 ? '' : 's'} of this drone with thermal videos and no pairs of their own`,
+        onclick: e => busy(e.target, async () => { A.update(await api(`flight/${f.id}/thermal-align/copy`, {})); toast(`Given to ${others.length} other flight${others.length === 1 ? '' : 's'}.`); }) }, `Use for ${others.length} other flight${others.length === 1 ? '' : 's'}`) : null,
+      al ? h('button', { class: 'link', onclick: e => { if (confirm('Clear the alignment (and its pairs)?')) busy(e.target, async () => A.update(await api(`flight/${f.id}/thermal-align`, null, 'DELETE'))); } }, 'Clear the alignment') : null));
 }
 
 /** The thermal camera's lens and sensor (the platform's), for flights whose clips have a thermal video. */

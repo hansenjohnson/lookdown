@@ -53,7 +53,7 @@ def compute(F, m: dict, poses: dict) -> dict:
     if key not in poses:
         poses[key] = F.pose(clip, m["media_s"])
     p = poses[key]
-    out = {**m, "label": label(m), "saves": m.get("saves") or [], "utc": p["utc"], "has_position": bool(p.get("position")), "end_utc": None, "points": [],
+    out = {**m, "label": label(m), "saves": m.get("saves") or [], "views": [], "sensor": clip.get("sensor") or "wide", "utc": p["utc"], "has_position": bool(p.get("position")), "end_utc": None, "points": [],
            "length_m": None, "straight_m": None, "area_m2": None, "perimeter_m": None, "warnings": []}
     if m.get("end"):
         ec = F.clip(m["end"]["clip"])
@@ -61,6 +61,15 @@ def compute(F, m: dict, poses: dict) -> dict:
     pts = m.get("pts") or []
     if not pts:
         return out
+    # the same shape on the other video filmed with it (thermal, or RGB), translated through the two cameras: for showing
+    other = F.sibling(clip)
+    if other:
+        moved = F.cross(clip, pts, other)
+        W2, H2 = other["media"]["width"], other["media"]["height"]
+        if all(moved):
+            inside = any(0 <= q[0] <= W2 and 0 <= q[1] <= H2 for q in moved)
+            out["views"] = [{"clip": other["id"], "media_s": m["media_s"], "pts": moved, "inside": inside,
+                             "sensor": other.get("sensor") or "wide"}]
     W, H = clip["media"]["width"], clip["media"]["height"]
     locs = F.locate(clip, m["media_s"], pts, pose=p) if p.get("position") else [None] * len(pts)
     out["points"] = [{"x_px": q[0], "y_px": q[1], **({"lat": round(g["lat"], 8), "lon": round(g["lon"], 8)} if g else {"lat": None, "lon": None})}

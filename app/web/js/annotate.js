@@ -109,6 +109,7 @@ export class Annotate {
     if ((e.metaKey || e.ctrlKey) && k === 'z') { this.undo(); return true; }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
     if (this.A.horizonPick && (k === 'enter' || k === 'escape' || k === 'backspace')) { this.A.horizonKey(k); return true; }
+    if (this.A.alignPick && k === 'escape') { this.A.alignKey(k); return true; }
     if (k === 'l' && !e.shiftKey && !(this.mode === 'follow' && this.fol.active && this.fol.T.behaviors.some(b => b.key === 'l'))) { this.A.toggleLayers(); return true; }
     if (this.mode === 'follow' && this.fol.key(e)) return true;
     if (this.mode === 'measure' && this.meas.key(e)) return true;
@@ -155,6 +156,7 @@ export class Annotate {
     this.meas.release(g, p, moved);
   }
   click(p) {
+    if (this.A.alignPick) return this.A.alignClick(p);           // RGB–thermal alignment: a pair's point
     if (this.A.horizonPick) { this.A.horizonPick.pts.push(p.map(x => Math.round(x * 100) / 100)); this.v.draw(); this.renderSide(); return; }      // Fit to horizon
     if (this.mode === 'follow' && this.fol.active) return this.fol.click(p);
     if (this.mode === 'measure') return this.meas.click(p);
@@ -209,6 +211,8 @@ export class Annotate {
     }
     this.meas.draw(g, v, S, text, show, list => this.recent(list));
     this.mk.draw(g, v, S, text, show);
+    const ap = this.A.alignPick;              // RGB–thermal alignment: the RGB point of the pair being marked, while on the RGB video
+    if (ap?.wide && this.v.clip?.sensor !== 'thermal') drawGlyph(g, 'target', ...S(ap.wide), 6, '#7fffd4');
     const hp = this.A.horizonPick;            // Fit to horizon: the points marked along the real horizon
     if (hp?.pts.length) {
       const q = hp.pts.map(S);

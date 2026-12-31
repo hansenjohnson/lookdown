@@ -63,6 +63,18 @@ class Camera:
                 v = (yd - (p1 * (r2 + 2 * v * v) + 2 * p2 * u * v)) / radial
         return np.array([u, v, 1.0])
 
+    def project(self, d) -> tuple[float, float] | None:
+        """The pixel a direction in the camera's frame falls on (with the lens's distortion), or None behind the camera."""
+        if d[2] <= 1e-6:
+            return None
+        u, v = d[0] / d[2], d[1] / d[2]
+        k1, k2, p1, p2, k3 = self.dist
+        if any(self.dist):
+            r2 = u * u + v * v
+            radial = 1 + r2 * (k1 + r2 * (k2 + r2 * k3))
+            u, v = u * radial + 2 * p1 * u * v + p2 * (r2 + 2 * u * u), v * radial + p1 * (r2 + 2 * v * v) + 2 * p2 * u * v
+        return float(self.cx + self.f * u), float(self.cy + self.f * v)
+
 
 def rotation(heading: float, pitch: float, roll: float) -> np.ndarray:
     """Camera to east-north-up. Heading is from true north; pitch -90 looks straight down;

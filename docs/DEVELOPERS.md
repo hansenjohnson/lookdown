@@ -70,6 +70,8 @@ app/
                  (also over a team's copied annotations), and CSV
   flightlist.py  the survey's flight list (Setup › Flight › Metadata): an .xlsx read with zipfile and XML (shared strings, date
                  styles) or a CSV, its columns recognized by heading, and a flight's row found by log name or date and flight number
+  align.py       RGB–thermal alignment: the thermal camera's rotation against the wide one (and a scale on its focal length),
+                 fitted to pairs of clicks; flight.py's camera(), pose() and cross() (a markup on the other video) use it
   horizon.py     Fit to horizon: a pitch and roll correction (and a field of view hint) from points marked on the real horizon,
                  by Gauss-Newton on each point's elevation against the dip; flight.py's pose() and series() add it
   prepare.py     python -m app --prepare DATA_FOLDER: playback copies kept with the raw data (media.make_shared), from a terminal

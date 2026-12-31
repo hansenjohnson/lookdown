@@ -271,10 +271,42 @@ class Flight:
         p.pop("used_width_by_fps", None)
         return p
 
-    def camera(self, clip: dict) -> geo.Camera:
+    def camera(self, clip: dict, aligned: bool = True) -> geo.Camera:
+        """A clip's camera. A thermal video's has the RGB–thermal alignment's scale on its focal length (aligned=False: the
+        lens as published)."""
         p = self.lens(clip)
-        return geo.Camera.from_lens(clip["media"]["width"], clip["media"]["height"], p["focal_mm"], p["sensor_width_mm"],
-                                    p["used_width"], p.get("dist", ()))
+        cam = geo.Camera.from_lens(clip["media"]["width"], clip["media"]["height"], p["focal_mm"], p["sensor_width_mm"],
+                                   p["used_width"], p.get("dist", ()))
+        if aligned and clip.get("sensor") == "thermal":
+            cam.f *= self.alignment()[1]
+        return cam
+
+    def alignment(self) -> tuple[np.ndarray, float]:
+        """The thermal camera against the wide one (Setup › Camera, align.py): the rotation from its frame to the wide
+        camera's, and the scale on its focal length. None aligned: the same way, and 1."""
+        a = self.rec.get("thermal_align") or {}
+        from . import align
+        return align.matrix(a.get("yaw_deg") or 0, a.get("pitch_deg") or 0, a.get("roll_deg") or 0), float(a.get("scale") or 1)
+
+    def sibling(self, clip: dict) -> dict | None:
+        """The other video filmed with a clip at the same time: a clip's thermal video, or a thermal video's clip."""
+        if clip.get("sensor") == "thermal":
+            return self.clip(clip.get("view_of"))
+        return self.clip(clip["thermal"]["id"]) if clip.get("thermal") else None
+
+    def cross(self, src: dict, pts: list, dst: dict) -> list:
+        """Pixels of video `src` where video `dst`, filmed with it, sees the same directions (None where it can't: behind it).
+        The two cameras are centimeters apart, so from the drone's height a direction is enough, and no position is needed."""
+        A, _ = self.alignment()
+        cs, cd = self.camera(src), self.camera(dst)
+        out = []
+        for x, y in pts:
+            d = cs.ray(x, y)
+            d = A @ d if src.get("sensor") == "thermal" else d
+            d = A.T @ d if dst.get("sensor") == "thermal" else d
+            got = cd.project(d)
+            out.append(None if got is None else [round(got[0], 2), round(got[1], 2)])
+        return out
 
     def attitude(self) -> tuple[float, float]:
         """The correction to the log's camera pitch and roll, from Fit to horizon (Setup › Camera), in degrees."""
@@ -304,6 +336,8 @@ class Flight:
         lat, lon = float(np.interp(q, L["t"], L["lat"])), float(np.interp(q, L["t"], L["lon"]))
         h = float(self.height_at(q))
         cam, rot = self.camera(clip), geo.rotation(heading, pitch, roll)
+        if clip.get("sensor") == "thermal" and self.rec.get("thermal_align"):
+            rot = rot @ self.alignment()[0]            # the thermal camera, turned against the wide one
         n, e = geo.meters_per_degree(lat)
         saz, sel = geo.sun_position(out["utc"], lat, lon)
         fp = [geo.to_surface(cam.ray(x, y), rot, h) for x, y in

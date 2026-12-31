@@ -33,7 +33,7 @@ EDITS = re.compile(r"^/api/flight/[^/]+/(animals|follows|behaviors|measurements)
 MARKUPS = re.compile(r"^/api/flight/[^/]+/markups(/|$)")
 # what only the lead changes in a team: the flights and their setup, and the annotation definitions (an analyst's are the
 # lead's, as published)
-SETUP = re.compile(r"^/api/(scan|flights|project/(template|ignored|flight-list)|flight/[^/]+(/(clips/[^/]+|reload|motion|review|horizon(/\d+)?))?|clip/[^/]+/anchor)$")
+SETUP = re.compile(r"^/api/(scan|flights|project/(template|ignored|flight-list)|flight/[^/]+(/(clips/[^/]+|reload|motion|review|horizon(/\d+)?|thermal-align(/\d+|/copy)?))?|clip/[^/]+/anchor)$")
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -623,6 +623,64 @@ class App:
             from . import horizon
             got = horizon.fit(p.flight(fid), marks) if marks else None
             rec["attitude"] = {**got, "marks": marks} if got else None
+            p.save()
+        await self.run(work)
+        return await self.changed()
+
+    async def thermal_align(self, req):
+        """RGB–thermal alignment (Setup › Camera): add a pair (the same feature clicked in a clip and in its thermal video, at
+        the same moment), take one away (DELETE with its number) or all (DELETE); the alignment is worked out again from
+        those left. POST .../copy gives this flight's alignment to the project's other flights of the same platform that
+        have thermal videos and no pairs of their own."""
+        p = self.need()
+        fid = req.match_info["id"]
+        rec = p.record(fid)
+        pairs = list((rec.get("thermal_align") or {}).get("pairs") or [])
+        if req.method == "POST" and req.path.endswith("/copy"):
+            a = rec.get("thermal_align")
+            if not a or not pairs:
+                raise ProjectError("This flight's cameras aren't aligned yet.")
+            n = 0
+            for other in p.data["flights"]:
+                if other["id"] == fid or other.get("platform") != rec.get("platform") or not any(c.get("thermal") for c in other["clips"]):
+                    continue
+                if (other.get("thermal_align") or {}).get("pairs"):
+                    continue
+                other["thermal_align"] = {**{k: v for k, v in a.items() if k not in ("pairs", "per_pair")}, "pairs": [], "copied_from": rec["name"]}
+                n += 1
+            log.info("thermal alignment of %s copied to %d flights", rec["name"], n)
+            await self.run(p.save)
+            return await self.changed()
+        if req.method == "POST":
+            b = await req.json()
+            f = p.flight(fid)
+            c = f.clip(b.get("clip"))
+            if not c or c.get("sensor") == "thermal" or not c.get("thermal"):
+                raise ProjectError("Choose a clip that has a thermal video.")
+            try:
+                wide = [round(float(v), 2) for v in b["wide"]][:2]
+                th = [round(float(v), 2) for v in b["thermal"]][:2]
+            except (KeyError, TypeError, ValueError):
+                raise ProjectError("A pair is a point in the RGB video and the same point in the thermal video.")
+            if len(wide) != 2 or len(th) != 2:
+                raise ProjectError("A pair is a point in the RGB video and the same point in the thermal video.")
+            if len(pairs) >= 50:
+                raise ProjectError("That's plenty of pairs: take some out first.")
+            pairs.append({"clip": c["id"], "media_s": round(float(b.get("media_s") or 0), 6), "wide": wide, "thermal": th})
+        elif "i" in req.match_info:
+            i = int(req.match_info["i"])
+            if not 0 <= i < len(pairs):
+                raise ProjectError("That pair isn't there any more.")
+            pairs.pop(i)
+        else:
+            pairs = []
+
+        def work():
+            from . import align
+            f = p.flight(fid)
+            c = next((x for x in f.rec["clips"] if x.get("thermal")), None)
+            got = align.fit(f.camera(c), f.camera(f.sibling(c), aligned=False), pairs) if pairs and c else None
+            rec["thermal_align"] = {**got, "pairs": pairs} if got else None
             p.save()
         await self.run(work)
         return await self.changed()
@@ -1646,7 +1704,9 @@ class App:
                            ("GET", "flight/{id}/frames.csv", self.table), ("POST", "flight/{id}/frames.csv", self.table),
                            ("POST", "flight/{id}/motion", self.motion), ("DELETE", "flight/{id}/motion", self.unmotion),
                            ("POST", "flight/{id}/horizon", self.horizon_mark), ("DELETE", "flight/{id}/horizon", self.horizon_mark),
-                           ("DELETE", "flight/{id}/horizon/{i}", self.horizon_mark), ("GET", "clip/{id}/index", self.index),
+                           ("DELETE", "flight/{id}/horizon/{i}", self.horizon_mark),
+                           ("POST", "flight/{id}/thermal-align", self.thermal_align), ("DELETE", "flight/{id}/thermal-align", self.thermal_align),
+                           ("DELETE", "flight/{id}/thermal-align/{i}", self.thermal_align), ("POST", "flight/{id}/thermal-align/copy", self.thermal_align), ("GET", "clip/{id}/index", self.index),
                            ("GET", "clip/{id}/frame.jpg", self.frame), ("GET", "clip/{id}/frame.png", self.frame), ("GET", "clip/{id}/step", self.step), ("GET", "clip/{id}/video", self.video),
                            ("POST", "clip/{id}/proxy", self.proxy), ("GET", "clip/{id}/pose", self.pose), ("POST", "clip/{id}/locate", self.locate),
                            ("POST", "clip/{id}/anchor", self.anchor), ("DELETE", "clip/{id}/anchor", self.unanchor),

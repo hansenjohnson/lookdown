@@ -2,6 +2,11 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.38.0 — 2026-12-31
+
+- **Markup shows on both videos** of a clip filmed with a thermal video: a point, path or polygon drawn on the thermal video is also drawn on the RGB video at the same moment, and the other way round. There it is dashed, labeled *from thermal* (or *from RGB*), and only to look at; selecting it offers **Show the thermal video** (or RGB) to change it. The markup still records the video and frame it was drawn on (shown in the table's Tool column).
+- **RGB–thermal alignment** (Setup › Camera): click the same feature in the RGB and then the thermal video, a few times, and Lookdown works out how the thermal camera is turned against the wide one (and, with three or more pairs, how wide it sees). It places the translated markups, and turns the thermal camera for positions on the water. **Use for other flights** gives it to the project's other flights of the same drone.
+
 ## 0.37.0 — 2026-12-31
 
 - **Settings › Picture:** brightness, contrast, color, midtones, sharpening and Invert are now a Settings page instead of a menu over the video (double-click a slider to reset it). While any is changed, **Picture adjusted** shows above the video and goes there.

@@ -365,7 +365,7 @@ function side() {
   const st = A.flight?.status?.state, marked = tab === 'annotate' && !A.flight?.viewing && (st === 'complete' || st === 'nothing')
     ? h('p', { class: 'note' }, `This flight is marked ${st === 'complete' ? 'complete' : 'nothing to annotate'}. To change its annotations, reopen it (its status, at the top).`) : null;
   // in a team, setup and the annotation definitions are the lead's
-  if (page !== 'camera') A.horizonPick = null;          // marking the horizon is only on Setup › Camera
+  if (page !== 'camera') A.horizonPick = A.alignPick = null;          // marking the horizon or alignment pairs is only on Setup › Camera
   const locked = analyst && (tab === 'setup' || page === 'definitions');
   const V = A.flight?.viewing, viewNote = V && (tab === 'annotate' || page === 'metrics' || page === 'camera')
     ? h('p', { class: 'note' }, `Showing ${V.analyst}’s annotations${V.round > 1 ? ` (round ${V.round})` : ''}, as copied to the team folder${V.synced_at ? ` (${V.synced_at.replace('T', ' ').replace('Z', ' UTC')})` : ''}: read only. Choose Your annotations at the top to change your own.`) : null;
@@ -484,6 +484,22 @@ A.openClip = (id, t = 0, quiet = false, exact = false) => {
 /** Go to media time t of a video (a clip's, or its thermal video's), as an annotation names it: the same one is only moved. */
 /** The flight's status in the top bar, again (after annotating, which can make it in progress). */
 /** Fit to horizon (Setup › Camera): Enter saves the points marked, Backspace takes out the last, Esc stops. */
+/** RGB–thermal alignment (Setup › Camera): a click in the RGB video, then the same feature in the thermal video, saved as a pair. */
+A.alignPick = null;
+A.alignClick = p => {
+  const ap = A.alignPick, v = A.viewer; if (!ap) return;
+  const pt = p.map(x => Math.round(x * 100) / 100);
+  if (ap.step === 'wide') {
+    if (v.clip?.sensor === 'thermal') return toast('That’s the thermal video: click the feature in the RGB video first.');
+    Object.assign(ap, { wide: pt, step: 'thermal', clip: A.cid, t: v.t });
+    A.setView('thermal'); toast('Now click the same feature in the thermal video.');
+    return;
+  }
+  if (v.clip?.sensor !== 'thermal') return toast('Click the same feature in the thermal video.');
+  A.alignPick = null;
+  busy(null, async () => { A.update(await api(`flight/${A.fid}/thermal-align`, { clip: ap.clip, media_s: ap.t, wide: ap.wide, thermal: pt })); toast('Pair saved.'); });
+};
+A.alignKey = k => { if (k === 'escape') { A.alignPick = null; A.side(); A.viewer.draw(); } };
 A.horizonPick = null;
 A.horizonKey = k => {
   const hp = A.horizonPick; if (!hp) return;
