@@ -9,7 +9,12 @@ export class Viewer {
     this.note = h('div', { id: 'notice' });
     this.video = document.createElement('video');
     Object.assign(this.video, { muted: true, playsInline: true, preload: 'auto' });
-    stage.replaceChildren(this.canvas, this.note);
+    this.video.className = 'playing-video'; this.video.hidden = true;
+    // while playing, the video element itself is shown, under the canvas (which then holds only the annotations): the
+    // browser puts its frames on screen in step with the display, which painting each into a canvas the size of a large
+    // screen can't keep up with. Paused, the canvas shows the original's exact frame.
+    stage.replaceChildren(this.video, this.canvas, this.note);
+    stage.style.overflow = 'hidden';
     this.clip = null; this.t = 0; this.bitmap = null; this.pose = null; this.seq = 0; this.view = null; this.guides = false; this.waiting = false;
     this.resized = new ResizeObserver(() => { this.keep(); this.draw(); });
     this.resized.observe(stage);
@@ -201,7 +206,15 @@ export class Viewer {
     if (!this.clip) return;
     const v = this.now(), [iw, ih] = this.size, src = this.bitmap || (this.video.readyState >= 2 ? this.video : null);
     g.imageSmoothingEnabled = v.s * iw / (src?.width || src?.videoWidth || iw) < 3;
-    if (src) { g.filter = (this.playing ? this.filterPlay : this.filterCss) || 'none'; g.drawImage(src, v.x, v.y, iw * v.s, ih * v.s); g.filter = 'none'; }
+    const live = this.playing && !this.bitmap && this.video.readyState >= 2 && !this.exportingFrame;
+    if (live) {                     // the video element, placed and sized where the picture is
+      const s = this.video.style;
+      s.left = `${v.x}px`; s.top = `${v.y}px`; s.width = `${iw * v.s}px`; s.height = `${ih * v.s}px`; s.filter = this.filterPlay || 'none';
+      this.video.hidden = false;
+    } else {
+      this.video.hidden = true;
+      if (src) { g.filter = (this.playing ? this.filterPlay : this.filterCss) || 'none'; g.drawImage(src, v.x, v.y, iw * v.s, ih * v.s); g.filter = 'none'; }
+    }
     if (this.guides && this.pose?.position && this.bitmap) this.drawGuides(g, v);
     if (src && this.overlay) { g.save(); this.overlay(g, v); g.restore(); }       // annotations show while playing too
   }

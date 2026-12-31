@@ -308,7 +308,7 @@ export class Map3D {
    *  {lat, lon, heading, height}. */
   at(pose) {
     this.pose = pose; if (!this.o || !this.shown) return;          // drawn when shown again
-    this.clear(this.G.drone); this.clear(this.G.view);
+    this.clear(this.G.drone); this.clear(this.G.view); this.curMesh = null;          // (the cursor was in the drone's group)
     if (!pose || pose.lat == null) { this.pos = null; return this.render(); }
     const z = Math.max(0, pose.height ?? 0), p = this.v(pose.lat, pose.lon, z);
     this.pos = p;
@@ -326,16 +326,20 @@ export class Map3D {
     this.render();
   }
   /** The survey vessel at UTC u: a boat on the sea, turned to its course over ground. */
+  /** The survey vessel at UTC u. Called on every video frame while playing, so its model is made once and then moved. */
   vesselAt(u) {
     this.vesselU = u; if (!this.o) return;
-    this.clear(this.G.boat);
-    const p = vesselAt(this.s?.vessel?.track, u);
-    if (p && this.layers.vessel !== false) {
-      const boat = this.boatModel();
-      boat.rotation.z = -(p.course || 0) * Math.PI / 180; boat.position.copy(this.v(p.lat, p.lon, 0));
+    const p = vesselAt(this.s?.vessel?.track, u), show = !!p && this.layers.vessel !== false;
+    let boat = this.G.boat.children[0];
+    if (!show) { if (boat) { this.clear(this.G.boat); this.render(); } return; }
+    if (!boat) {
+      boat = this.boatModel();
       this.keep(boat, PX.vessel, this.G.boat, null, 'Survey vessel');
       this.sized.at(-1)[2] = BOAT.length;          // its own size, at least PX.vessel long on screen
     }
+    const at = this.v(p.lat, p.lon, 0), rz = -(p.course || 0) * Math.PI / 180;
+    if (boat.position.distanceTo(at) < 0.01 && Math.abs(boat.rotation.z - rz) < 1e-4) return;       // hasn't moved
+    boat.rotation.z = rz; boat.position.copy(at);
     this.render();
   }
   /** A survey vessel at its own size (BOAT, in meters): a hull with a pointed bow (+y), and a cabin on deck. */
@@ -372,6 +376,7 @@ export class Map3D {
     this.G.view.add(this.line([p, new THREE.Vector3(p.x, p.y, 0)], C.drop, { opacity: 0.8 }));
   }
   cursor(spot) {
+    if (this.o && (spot === this.mark || (spot && this.mark && spot.lat === this.mark.lat && spot.lon === this.mark.lon)) && (!spot || this.curMesh)) return;      // unchanged
     this.mark = spot; if (!this.o) return;
     if (this.curMesh) { this.G.drone.remove(this.curMesh); this.sized = this.sized.filter(([o]) => o !== this.curMesh); this.curMesh = null; }
     if (spot) {          // drawn last and through everything, so nothing (the boat, say) hides it

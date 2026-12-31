@@ -78,7 +78,11 @@ export class MapView {
     this.layers.addOverlay(this.vessel, 'Vessel track'); this.layers.addOverlay(this.boat, 'Vessel');
     this.base(base);
     this.onpick = onpick; this.last = {};
-    new ResizeObserver(() => { this.m.invalidateSize(); if (this.fitLater && el.clientWidth && el.clientHeight) this.survey(); }).observe(el);
+    new ResizeObserver(() => {
+      this.m.invalidateSize();
+      if (this.fitLater && el.clientWidth && el.clientHeight) this.survey();
+      else if (this.follow && this.pos && el.clientWidth && el.clientHeight) this.m.panTo([this.pos.lat, this.pos.lon], { animate: false });     // shown again: where the drone is
+    }).observe(el);
     this.ruler();
   }
   /** The 3D view (map3d.js) gets everything the map does, once it exists. */
@@ -214,7 +218,8 @@ export class MapView {
     this.pos = pos;
     if (!pos) { this.live.clearLayers(); this.fpLayer = this.droneLayer = null; return; }
     const ll = [pos.lat, pos.lon];
-    if (this.follow) {
+    const sz = this.m.getSize();
+    if (this.follow && sz.x && sz.y) {             // (hidden, as behind the 3D map: moved to the drone when shown again)
       const inner = this.m.getBounds().pad(-0.25);
       if (!pos.approximate || !inner.contains(ll)) this.m.panTo(ll, { animate: false });
     }
@@ -245,6 +250,9 @@ export class MapView {
     this.m.setView([p.lat, p.lon], close ? Math.max(this.m.getZoom(), 17) : this.m.getZoom(), { animate: false });
   }
   cursor(p) {
+    // asked on every video frame (with the readout): nothing to do unless it moved
+    const same = (a, b) => a === b || (a && b && a.lat === b.lat && a.lon === b.lon);
+    if (same(p, this.mark) && (!p || this.cur)) return;
     this.d3?.cursor(p);
     this.cur?.remove(); this.cur = null; this.mark = p;
     if (!p) return;

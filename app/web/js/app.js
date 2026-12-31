@@ -683,7 +683,10 @@ function onTime(v) {
   remember(v);
   const b = $('#play'); if (b && v.clip?.play.ready) b.textContent = v.playing ? 'Pause' : 'Play';
   const u = v.clip ? A.utc0(v.clip) : null, utc = u == null ? null : u + v.t;
-  A.timeline.at(utc); A.map.vesselAt(utc);
+  A.timeline.at(utc);
+  // the vessel moves slowly: while playing, it is moved on the maps ten times a second, not on every frame
+  const nowMs = performance.now();
+  if (!v.playing || nowMs - (A.vesselAtMs || 0) > 100) { A.vesselAtMs = nowMs; A.map.vesselAt(utc); }
   $('#clock').textContent = utc == null ? '' : `${fmt.time(utc)} ${fmt.zoneShort()}`;
   A.ann.renderHere(); if (!v.playing) { A.ann.markTable(); headings(); }
   if (v.pose?.position) { (A.cams ??= {})[v.clip.id] = v.pose.cam; A.map.at(v.pose); }

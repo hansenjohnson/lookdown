@@ -2,6 +2,16 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.42.0 — 2026-12-31
+
+- **Smoother playback on large screens.** While playing, the video element itself is now shown (with the annotations on a canvas above it), so the browser puts its frames on screen in step with the display, in hardware. Before, each frame was painted into a canvas the size of the video pane at the screen's full resolution, which a large high-resolution monitor couldn't keep up with. Paused frames are still the original's exact frames, as before.
+
+## 0.41.0 — 2026-12-31
+
+- **Fixed: playback still choppy with the 3D map shown (the 1T flight).** Measured in the program on the computer it was choppy on:
+  - with the 3D map in front, the flat map behind it has no size, so Follow drone moved it on every update (about 10 ms each, ten times a second); a hidden flat map is no longer moved, and catches up with the drone when shown again;
+  - the 3D map was drawn again on every video frame: the readout set the pointer's mark on both maps each frame, even when it hadn't moved, and the survey vessel's 3D model was made again each frame. Now nothing is redrawn for a pointer that hasn't moved, the vessel's model is made once and moved, and the vessel is moved on the maps ten times a second while playing. The 3D map now draws about 9 times a second while playing, not 30.
+
 ## 0.40.0 — 2026-12-31
 
 - **Fixed: the Tools pane in its own window couldn't annotate.** The popped-out window was a separate copy of the program, so its tools (Measure it, a follow's marks, Markup, Fit to horizon, alignment pairs) were armed there while the video was in the main window. The main window now draws the pane in the other window and does everything for it, so the tools act on its video; keys pressed in the popped-out window go to the main one, and its messages and questions show where you are.

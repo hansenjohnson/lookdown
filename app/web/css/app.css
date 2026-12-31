@@ -44,6 +44,7 @@ button.pb.text { font-size:12px; } button.pb:hover { background:var(--line); col
 #stage { flex:1; min-height:0; position:relative; background:var(--stage); }
 #stage canvas { position:absolute; inset:0; width:100%; height:100%; cursor:crosshair; touch-action:none; }
 #stage canvas.panning { cursor:grabbing; }
+#stage video.playing-video { position:absolute; object-fit:fill; pointer-events:none; }
 .zoombox { position:absolute; right:8px; bottom:8px; display:flex; flex-direction:column; gap:2px; opacity:.55; transition:opacity .15s; }
 .zoombox:hover { opacity:1; } .zoombox button { padding:.05em .4em; min-width:2.2em; font-size:12px; background:rgba(255,255,255,.92); }
 #notice { position:absolute; left:50%; top:14px; transform:translateX(-50%); background:rgba(17,24,31,.88); color:#fff; padding:6px 12px; border-radius:5px; max-width:90%; }
