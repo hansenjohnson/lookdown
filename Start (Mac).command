@@ -4,10 +4,10 @@
 cd "$(dirname "$0")" || exit 1
 xattr -dr com.apple.quarantine . 2>/dev/null
 NAME=$(sed -n 's/^NAME = "\(.*\)".*/\1/p' app/branding.py)
-PY_OK='import sys; v = sys.version_info; sys.exit(0 if (3, 10) <= v[:2] <= (3, 14) and v.releaselevel == "final" else 1)'
+PY_OK='import sys; v = sys.version_info; sys.exit(0 if (3, 10) <= v[:2] <= (3, 15) and v.releaselevel == "final" else 1)'
 pick_python() {
-  for c in python3.13 python3.14 python3.12 python3.11 python3.10 \
-           /Library/Frameworks/Python.framework/Versions/3.1{3,4,2,1,0}/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 "$HOME/miniconda3/bin/python3" python3; do
+  for c in python3.13 python3.14 python3.15 python3.12 python3.11 python3.10 \
+           /Library/Frameworks/Python.framework/Versions/3.1{3,4,5,2,1,0}/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 "$HOME/miniconda3/bin/python3" python3; do
     p=$(command -v "$c" 2>/dev/null) || continue
     "$p" -c "$PY_OK" 2>/dev/null && { echo "$p"; return 0; }
   done
@@ -15,7 +15,7 @@ pick_python() {
 }
 if [ ! -x .venv/bin/python ]; then
   echo "Setting up $NAME for the first time. This needs internet and takes a minute..."
-  PY=$(pick_python) || { echo "$NAME needs Python 3.10 to 3.14, and none was found."
+  PY=$(pick_python) || { echo "$NAME needs Python 3.10 to 3.15, and none was found."
     echo "Install Python 3.13 from https://www.python.org/downloads/ and open this file again."; read -r; exit 1; }
   echo "Using $("$PY" -V 2>&1) ($PY)"
   "$PY" -m venv .venv || { echo "Couldn't set up Python. See the messages above."; read -r; exit 1; }

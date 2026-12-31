@@ -1,6 +1,6 @@
 # For developers
 
-A local web server (Python 3.10–3.14, `aiohttp`) with the interface in a browser. The browser code is plain ES modules, with no build step and no framework.
+A local web server (Python 3.10–3.15, `aiohttp`) with the interface in a browser. The browser code is plain ES modules, with no build step and no framework.
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements.lock && .venv/bin/pip install pytest pyflakes
@@ -13,7 +13,7 @@ tests/ui/run_all.sh                          # the browser walkthroughs (tests/u
 ## Packages and Python
 
 `requirements.txt` says what the program needs (lower bounds); `requirements.lock` pins the exact versions, with hashes, that
-the start files install and that were tested, for every Python from 3.10 to 3.14 on Mac, Windows and Linux. To update it:
+the start files install and that were tested, for every Python from 3.10 to 3.15 on Mac, Windows and Linux. To update it:
 
 ```
 uv pip compile requirements.txt --universal --python-version 3.10 --generate-hashes --no-header -o requirements.lock

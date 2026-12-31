@@ -13,17 +13,67 @@
 - **Teams**: a lead shares a project through a shared folder (OneDrive, SharePoint or a network drive), publishes reviewed flights and assigns them; analysts annotate on their own computers, their work is copied to the shared folder now and then, and the lead puts everyone's annotations together. Working alone is unchanged.
 - **Export**: tables (CSV) in UTC and SI units, full-resolution frames with camera metadata for measuring in other programs, and frames and video clips as shown, with subtitles.
 
-## Install and start
+## Install
 
-1. Install **Python 3.10 to 3.14** from [python.org](https://www.python.org/downloads/) if you don't have it (3.13 is a good choice).
-2. Download Lookdown and unzip it, or clone it with git, into a folder of your choice.
-3. Double-click **Start (Mac).command** or **Start (Windows).bat**. On Linux, run `./Start\ \(Mac\).command` in a terminal.
-   - The first start needs internet: it makes a Python environment in the folder (`.venv`) and installs the packages in `requirements.lock`, the exact versions that were tested. Later starts install again only when those change.
-   - On a Mac, if it's blocked, allow it in System Settings → Privacy & Security, then double-click it again.
-4. The first start also makes a **Lookdown icon**: on a Mac, Lookdown in Applications (and Launchpad) and on the Desktop; on Windows, on the Desktop and in the Start menu; on Linux, in the applications menu and on the Desktop. From then on, double-click the icon to start Lookdown. Drag it to the Dock, or pin it to the taskbar, to keep it handy. If you move the folder, double-click the start file in its new place and the icon is made again.
-5. Lookdown opens in your browser (Chrome or Edge are recommended). Keep the Terminal (or console) window open while you work, and close it to quit. Starting it again while it runs opens another window on the same Lookdown.
+Lookdown is written in Python and needs **Python 3.10 to 3.15** (3.13 is a good choice). It keeps its own packages in a private folder (`.venv`) inside the Lookdown folder, so it doesn't touch other Python programs, and Python programs that use the same Python (such as Spyhop) don't touch it.
 
-To update, **Settings › About › Check for updates** says whether there's a newer release, with a link to it. Download it from the [releases page](https://github.com/hansenjohnson/lookdown/releases/latest), replace the folder's files with the new version's (or `git pull`), and start it again. Your projects and settings are kept elsewhere, in this computer's own folder for programs' settings, so they aren't touched.
+### Mac
+
+**Python.** In Terminal, `python3 --version` shows what you have. If it says 3.10 to 3.15, go on to Lookdown. If not:
+
+1. Download the macOS installer for Python 3.13 from [python.org](https://www.python.org/downloads/macos/) and run it.
+2. When it's done, open the Python 3.13 folder in Applications and double-click **Install Certificates.command**, so Lookdown can check for updates over secure connections.
+3. Open a new Terminal window and check `python3 --version` again.
+
+The Python that comes with macOS is too old. Python from Homebrew (`brew install python@3.13`) works too.
+
+**Lookdown.**
+
+1. Download **Source code (zip)** from the [latest release](https://github.com/hansenjohnson/lookdown/releases/latest) and unzip it.
+2. Rename the folder to `lookdown` (without the version number) and put it where it will stay, such as your home folder or Documents. The icon made at the first start points to this folder.
+3. Double-click **Start (Mac).command**. The first time, macOS may block it: open System Settings → Privacy & Security, click **Open Anyway** beside the message about it, and double-click it again (on older macOS, right-click it and choose **Open**).
+
+### Windows
+
+**Python.** In Command Prompt, `py --version` shows what you have. If it says 3.10 to 3.15, go on to Lookdown. If not:
+
+1. Download the **Windows installer (64-bit)** for Python 3.13 from [python.org](https://www.python.org/downloads/windows/) and run it.
+2. On its first screen, tick **Add python.exe to PATH**, then **Install Now**. At the end, **Disable path length limit** is worth clicking if it's offered.
+3. Open a new Command Prompt and check `py --version` again.
+
+Use python.org's installer rather than the Microsoft Store. (Typing `python` on a Windows computer without Python can open the Store: that shortcut isn't Python.) If you have several Pythons, `py --list` shows them all; Lookdown uses the first it finds in 3.10 to 3.15.
+
+**Lookdown.**
+
+1. Download **Source code (zip)** from the [latest release](https://github.com/hansenjohnson/lookdown/releases/latest), right-click it and choose **Extract All…**.
+2. Windows often makes a folder inside a folder (`lookdown-0.43.2\lookdown-0.43.2`): use the inner one, with this README and the start files in it. Rename it to `lookdown` and put it where it will stay, such as your Documents folder.
+3. Double-click **Start (Windows).bat**. If Windows protects your PC with a blue window, click **More info**, then **Run anyway**.
+
+### Linux
+
+Check `python3 --version` (3.10 to 3.15). On Debian and Ubuntu, also `sudo apt install python3-venv`. Download and unzip the latest release (or `git clone` this repository), rename the folder to `lookdown`, and run `./Start\ \(Mac\).command` in a terminal from that folder.
+
+### The first start
+
+The first start needs internet and takes a minute or two: it makes Lookdown's Python environment (`.venv`) and installs the exact package versions that were tested (`requirements.lock`). Later starts install again only when a new version needs other packages. A firewall or proxy can block this: it needs to reach `pypi.org` and `files.pythonhosted.org`.
+
+It also makes a **Lookdown icon**: on a Mac, in Applications (and Launchpad) and on the Desktop; on Windows, on the Desktop and in the Start menu; on Linux, in the applications menu and on the Desktop. From then on, double-click the icon to start Lookdown. Drag it to the Dock, or pin it to the taskbar, to keep it handy.
+
+### If something goes wrong
+
+- **"Python 3.10 to 3.15 is needed, and none was found."** Install Python as above, then open a new Terminal or Command Prompt (or restart) so it's found, and start Lookdown again.
+- **The packages couldn't be installed.** Check the internet connection (and the firewall or proxy, above). If it still fails, delete the `.venv` folder inside the Lookdown folder and start again.
+- **You installed a newer Python since.** Lookdown keeps using the one it was set up with. To use the new one, delete the `.venv` folder and start again. It warns at the start if its Python isn't one it was tested with.
+- Anything else: see **When something goes wrong** in the [user guide](docs/USER_GUIDE.md#when-something-goes-wrong), and **Settings › About › Save diagnostics…** (below).
+
+## Start, quit and update
+
+- **Start**: double-click the Lookdown icon (or the start file). Lookdown opens in your browser (Chrome or Edge are recommended). Keep the Terminal (or console) window open while you work.
+- **One at a time**: one Lookdown runs on a computer at a time. Starting it again while it runs opens another window on the same Lookdown.
+- **Quit**: close the Terminal window, or press Ctrl+C in it. Everything is saved as you go.
+- **Update**: **Settings › About › Check for updates** says whether there's a newer release, with a link to it. Download it from the [releases page](https://github.com/hansenjohnson/lookdown/releases/latest), replace the files in your `lookdown` folder with the new version's (or `git pull`), and start it again. The first start of a new version installs any packages it needs.
+- **Your work is kept elsewhere**: projects and settings are in this computer's own folder for programs' settings, so updating or replacing the Lookdown folder doesn't touch them: on a Mac `~/Library/Application Support/Lookdown`, on Windows `%APPDATA%\Lookdown`, on Linux `~/.local/share/lookdown`. Your videos and logs are only ever read.
+- **Moved the folder?** Double-click the start file in its new place, and the icon is made again.
 
 ## Use
 

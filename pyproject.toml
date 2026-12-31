@@ -1,7 +1,7 @@
 [project]
 name = "drone-image-annotator"      # packaging only; the name people see is in app/branding.py
 dynamic = ["version", "dependencies"]
-requires-python = ">=3.10,<3.15"     # also in app/__init__.py (PYTHON_TESTED), the start files (PY_OK) and the README
+requires-python = ">=3.10,<3.16"     # also in app/__init__.py (PYTHON_TESTED), the start files (PY_OK) and the README
 license = {text = "GPL-3.0-or-later"}
 
 [tool.setuptools.dynamic]

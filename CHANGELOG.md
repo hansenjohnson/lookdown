@@ -2,6 +2,11 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.43.2 — 2026-12-31
+
+- **Python 3.15 is accepted** (as Spyhop accepts it): the start files take Python 3.10 to 3.15. Before, a computer with only Python 3.15 was told to install another. Every package in requirements.lock has a build for 3.15, and the tests pass on it.
+- **README: step-by-step installation** for Mac, Windows and Linux (Python, the Lookdown folder, the first start), what to do if something goes wrong, and starting, quitting and updating, with where projects and settings are kept.
+
 ## 0.43.1 — 2026-12-31
 
 - Taken out again: 0.43.0's rewriting of playback copies made before, to give them color tags. The browser shows a copy without them just as it shows one with them (checked), so it changed nothing on screen. The slight change in brightness between paused and playing, on a Mac, is how macOS shows video (brighter than the same frame as a picture), not the copies. New copies still carry their original's color tags, for other players.

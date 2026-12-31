@@ -707,7 +707,7 @@ The version, what's new (the changelog), where Lookdown keeps everything, and **
 - **"Is it open in another program?"** On Windows, a file open in Excel or another program can't be replaced. Close it there and save again.
 - **Starting Lookdown again opens another window.** Only one Lookdown runs on a computer at a time, so two can't overwrite each other's work. Starting it again opens a window on the one already running.
 - **Positions or lengths look wrong.** Check the clock in Setup › Sync, the height in Setup › Flight, and the Guides and heading check in Setup › Camera. Then measure a calibration object.
-- **Your Python wasn't tested.** The start file warns if Lookdown wasn't tested with the Python it found. It may still work. Python 3.10 to 3.14 are tested.
+- **Your Python wasn't tested.** The start file warns if Lookdown wasn't tested with the Python it found. It may still work. Python 3.10 to 3.15 are tested.
 
 **Settings › About** shows where Lookdown keeps everything: this project, the data folder, the projects, the settings, the log file and the playback copies. Click a path to open it.
 
