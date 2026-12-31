@@ -1,5 +1,5 @@
 // Dialogs: one on top of the page (modal), and the folder picker.
-import { h, api, busy } from './util.js';
+import { h, api, busy, uiDoc } from './util.js';
 
 export function modal(build, cls = '') {
   return new Promise(done => {
@@ -7,7 +7,7 @@ export function modal(build, cls = '') {
     const close = v => { out = v; d.close(); };
     d.append(h('div', { class: 'in' }, build(close)));
     d.addEventListener('close', () => { d.remove(); done(out); });
-    document.body.append(d); d.showModal();
+    uiDoc().body.append(d); d.showModal();
   });
 }
 

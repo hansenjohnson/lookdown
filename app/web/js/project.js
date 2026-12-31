@@ -86,12 +86,12 @@ function motionBatchBox(A) {
     if (busyNow) head.append(h('button', { onclick: e => busy(e.target, async () => { A.update(await api('project/motion', null, 'DELETE')); }) }, 'Stop'));
     else head.append(h('button', { disabled: !todo, onclick: e => busy(e.target, async () => { const r = await api('project/motion', {}); A.update(r.state); toast(`${r.started} flight${r.started === 1 ? '' : 's'} to match, one after another.${r.skipped.length ? ` Left out: ${r.skipped.join('; ')}` : ''}`, !!r.skipped.length, !!r.skipped.length); }) },
       todo ? `Match ${todo} flight${todo === 1 ? '' : 's'}` : 'All matched'));
-    box.replaceChildren(head,
+    box.replaceChildren(...[head,
       h('p', {}, Object.entries(n).map(([k, v]) => `${v} ${NAMES[k] || k}`).join(' · ')),
       run ? h('p', {}, `Reading ${run.name}${run.clip ? `, ${run.clip}` : ''}: ${Math.round(100 * (run.progress || 0))}%`) : null,
       h('details', { open: motionOpen, ontoggle: e => { motionOpen = e.target.open; } }, h('summary', {}, 'Each flight'), h('table', { class: 'kv' }, M.flights.map(f => h('tr', {}, h('td', {}, f.name),
         h('td', {}, !f.log ? h('span', { class: 'muted' }, 'no log') : f.state === 'matched' ? `matched ±${num(f.sigma_s, 2)} s` : h('span', { class: f.state === 'failed' || f.state === 'error' ? 'note' : 'muted', title: f.why || '' }, NAMES[f.state] + (f.why ? `: ${f.why}` : ''))))))),
-      !busyNow && n.matched ? h('button', { class: 'link', onclick: e => { if (confirm('Match every flight again, including those already matched?')) busy(e.target, async () => { const r = await api('project/motion', { redo: true }); A.update(r.state); }); } }, 'Match every flight again') : null);
+      !busyNow && n.matched ? h('button', { class: 'link', onclick: e => { if (confirm('Match every flight again, including those already matched?')) busy(e.target, async () => { const r = await api('project/motion', { redo: true }); A.update(r.state); }); } }, 'Match every flight again') : null].filter(Boolean));
     clearTimeout(motionPoll);
     // while it runs, only this box is drawn again (the rest of the page, and anything being typed, stays as it is)
     if (busyNow) motionPoll = setTimeout(() => { const el = document.getElementById('motion-box'); if (el && A.page === 'project') el.replaceWith(motionBatchBox(A)); }, 2000);

@@ -1,5 +1,5 @@
 // Puts the page together and keeps its parts, and the program's other windows, in step.
-import { $, h, api, open as want, busy, toast, clock, day, num, zone, toSurface, MOD, MAC, fmt, setUnits, info } from './util.js';
+import { $, h, api, open as want, busy, toast, clock, day, num, zone, toSurface, MOD, MAC, fmt, setUnits, info, setUiDoc } from './util.js';
 import { Viewer } from './viewer.js';
 import { Timeline } from './timeline.js';
 import { MapView } from './mapview.js';
@@ -85,6 +85,39 @@ function uiChanged() {
   A.layout.autoFit();
 }
 
+// ------------------------------------------------------------------ the Tools pane in a window of its own
+/** The window the Tools pane is popped out into, while it is open. The main window draws the pane there and does everything
+ *  for it, so its tools (measuring, marking, markup…) act on the video here; that window is only a view of it. Elements of
+ *  the pane are looked up there, and messages and dialogs shown there while it is in use. */
+const sideWin = () => { if (A.only) return null; const w = A.layout?.popped?.side; return w && w !== true && !w.closed ? w : null; };
+A.adoptSide = w => { if (A.only || !A.state?.project) return false; A.layout.popped.side = w; A.layout.apply(); side(); return true; };
+A.sideMoved = () => { if (A.state?.project && $('#side-body')) side(); };
+if (!A.only) {
+  const og = document.getElementById.bind(document), oq = document.querySelector.bind(document), oqa = document.querySelectorAll.bind(document);
+  document.getElementById = id => og(id) || sideWin()?.document.getElementById(id) || null;
+  document.querySelector = q => oq(q) || sideWin()?.document.querySelector(q) || null;
+  document.querySelectorAll = q => { const w = sideWin(); return w ? [...oqa(q), ...w.document.querySelectorAll(q)] : oqa(q); };
+  setUiDoc(() => { const w = sideWin(); return w && w.document.hasFocus() ? w.document : document; });
+  for (const k of ['confirm', 'prompt', 'alert']) {
+    const own = window[k].bind(window);
+    window[k] = (...a) => { const w = sideWin(); return w && w.document.hasFocus() ? w[k](...a) : own(...a); };
+  }
+}
+/** In the Tools pane's own window: hand the pane to the main window (which draws it here), if it will take it. */
+function remoteSide() {
+  if (A.only !== 'side') return false;
+  try { return !!window.opener?.__app?.adoptSide?.(window); } catch { return false; }
+}
+if (A.only === 'side') {          // its keys go to the main window, which has the video and the tools
+  document.addEventListener('keydown', e => {
+    if (!A.remoteSide || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
+    const O = window.opener; if (!O || O.closed) return;
+    const ev = new O.KeyboardEvent('keydown', { key: e.key, code: e.code, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, bubbles: true, cancelable: true });
+    O.document.dispatchEvent(ev);
+    if (ev.defaultPrevented) e.preventDefault();
+  }, true);
+}
+
 // ------------------------------------------------------------------ other windows of this program
 A.sync = (() => {
   const ch = 'BroadcastChannel' in window ? new BroadcastChannel('app-sync') : null, me = Math.random().toString(36).slice(2);
@@ -95,7 +128,7 @@ async function onSync(m) {
   const folder = A.state?.project?.folder;
   A.layout.remote(m);
   if (m.type === 'close' && m.panel === A.only) window.close();
-  if (m.type === 'who' && A.only) A.sync.send('here', { panel: A.only });
+  if (m.type === 'who' && A.only) { A.sync.send('here', { panel: A.only }); if (A.only === 'side') setTimeout(() => { A.remoteSide = remoteSide(); }, 300); }
   if (m.type === 'ui' && A.only) { takeUI({ ...A.ui, ...pick(m.ui, SHARED) }); uiChanged(); }
   if (m.type === 'ui-set' && !A.only) { Object.assign(A.ui, m.ui); uiChanged(); A.saveUI(); }
   if (m.type === 'state') A.update(await api('state'), { remote: true });
@@ -172,7 +205,7 @@ function workspace() {
   A.ann = new Annotate(A);
   readoutShown(); A.layout.stageWatch = null; A.layout.watchStage();
   A.viewer.setPicture(A.ui.picture || {}); pictureShown(); layersShown();
-  if (A.only) { document.title = `${PANES[A.only].title} – ${A.state.project.name}`; A.sync.send('here', { panel: A.only }); A.sync.send('hello'); }
+  if (A.only) { document.title = `${PANES[A.only].title} – ${A.state.project.name}`; A.sync.send('here', { panel: A.only }); A.sync.send('hello'); A.remoteSide = remoteSide(); }
   else A.sync.send('who');
 }
 function followShown() {
@@ -239,14 +272,24 @@ function layersMenu(btn) {
   popMenu(btn, 'layers-menu', menu => {
     const L = layers(), set = () => { A.ui.layers = L; A.saveUI(); A.viewer.draw(); layersShown(); };
     const box = (mode, k) => h('input', { type: 'checkbox', checked: L[mode][k], disabled: mode === 'play' && k === 'track', 'aria-label': `${k} ${mode}`,
-      title: mode === 'play' && k === 'track' ? 'The track needs a paused frame' : null, onchange: e => { L[mode][k] = e.target.checked; set(); } });
+      title: mode === 'play' && k === 'track' ? 'The track needs a paused frame' : null, onchange: e => {
+        L[mode][k] = e.target.checked;
+        // turned off: what was picked or selected in it goes too, so the layer is hidden through and through
+        const pre = { markup: 'k:', measurements: 'm:', widths: 'm:', behaviors: 'b:', follow: 'iv:' }[k], an = A.ann;
+        if (!e.target.checked && pre && an) {
+          if (an.focus?.startsWith(pre)) an.focus = null;
+          if (an.sel?.startsWith(pre)) an.sel = null;
+          if (k === 'markup' && an.mk.sel && !an.mk.draft) { an.mk.sel = null; an.renderSide(); }
+        }
+        set();
+      } });
     menu.append(
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: L.on, onchange: e => { L.on = e.target.checked; set(); } }), h('b', {}, 'Show annotations on the video'), h('kbd', {}, 'L')),
       h('table', { class: 'layers' }, h('tr', {}, h('th', {}, ''), h('th', {}, 'Paused'), h('th', {}, 'Playing')),
         LAYERS.map(([k, n]) => h('tr', {}, h('td', {}, n), h('td', {}, box('pause', k)), h('td', {}, box('play', k))))),
       h('div', { class: 'row' }, h('span', {}, 'Track reaches'), h('select', { 'aria-label': 'Track reaches', onchange: e => { A.ui.trail_s = +e.target.value; A.saveUI(); A.viewer.draw(); } },
         [[5, '5 s'], [15, '15 s'], [30, '30 s'], [60, '60 s']].map(([s, n]) => h('option', { value: String(s), selected: s === A.ui.trail_s }, n + ' either side')))),
-      h('p', { class: 'muted' }, 'Something picked on the map, the timeline or in a table, or selected, shows anyway. The follow step being marked always shows.'));
+      h('p', { class: 'muted' }, 'Something picked on the map, the timeline or in a table, or selected, shows even on a hidden layer, until its layer is turned off here. The follow step being marked, and a markup being drawn, always show.'));
   });
 }
 const PICTURE = [['brightness', 'Brightness', 50, 200, 1, 100, '%'], ['contrast', 'Contrast', 50, 300, 1, 100, '%'], ['saturate', 'Saturation', 0, 300, 1, 100, '%'],
@@ -380,12 +423,16 @@ function teamNote(p) {
     onclick: () => A.goPage('team') }, T.too_old ? `Team: update to ${T.too_old}` : s.conflicts?.length ? 'Team: choose a copy' : s.last_error ? 'Team: not copied' : t ? `Team: copied ${t}` : 'Team: not copied yet');
 }
 function side() {
+  if (A.remoteSide && A.only === 'side') return;          // drawn here by the main window
   setUnits(A.ui.units, A.flight?.local_h);
+  // popped out: drawn in that window, and this window's own (hidden) pane left empty, so each element is in one place
+  const w0 = sideWin(), w = w0 && w0.document.getElementById('side-body') ? w0 : null, R = w ? w.document : document;      // (not built yet: here, until it is)
+  if (w) { document.getElementById('side-tabs')?.replaceChildren(); document.getElementById('side-body')?.replaceChildren(); }
   const tab = A.tab, page = A.page, pages = TABS[tab].pages;
   const analyst = A.state.project?.team?.role === 'analyst';
-  $('#side-tabs').replaceChildren(...Object.entries(TABS).map(([k, x]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { A.ui.tab = k; A.saveUI(); side(); },
+  R.getElementById('side-tabs').replaceChildren(...Object.entries(TABS).map(([k, x]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { A.ui.tab = k; A.saveUI(); side(); },
     title: analyst && k === 'setup' ? 'Set up by the team’s lead: locked' : null }, x.name, analyst && k === 'setup' ? lockIcon() : null)));
-  const body = $('#side-body'), keep = body.scrollTop, same = body.dataset.page === page;
+  const body = R.getElementById('side-body'), keep = body.scrollTop, same = body.dataset.page === page;
   // inner scrolling boxes (data-keep) stay where they were when the page is drawn again
   const inner = same ? Object.fromEntries([...body.querySelectorAll('[data-keep]')].map(el => [el.dataset.keep, el.scrollTop])) : {};
   const sub = Object.keys(pages).length > 1 ? h('div', { class: 'subtabs', role: 'tablist', 'aria-label': TABS[tab].name },
@@ -515,20 +562,21 @@ A.openClip = (id, t = 0, quiet = false, exact = false) => {
 /** Go to media time t of a video (a clip's, or its thermal video's), as an annotation names it: the same one is only moved. */
 /** The flight's status in the top bar, again (after annotating, which can make it in progress). */
 /** Fit to horizon (Setup › Camera): Enter saves the points marked, Backspace takes out the last, Esc stops. */
-/** RGB–thermal alignment (Setup › Camera): a click in the RGB video, then the same feature in the thermal video, saved as a pair. */
+/** RGB–thermal alignment (Setup › Camera): a click in the thermal video (where a clear feature is harder to find), then the
+ *  same feature in the RGB video, saved as a pair. */
 A.alignPick = null;
 A.alignClick = p => {
   const ap = A.alignPick, v = A.viewer; if (!ap) return;
   const pt = p.map(x => Math.round(x * 100) / 100);
-  if (ap.step === 'wide') {
-    if (v.clip?.sensor === 'thermal') return toast('That’s the thermal video: click the feature in the RGB video first.');
-    Object.assign(ap, { wide: pt, step: 'thermal', clip: A.cid, t: v.t });
-    A.setView('thermal'); toast('Now click the same feature in the thermal video.');
+  if (ap.step === 'thermal') {
+    if (v.clip?.sensor !== 'thermal') return toast('That’s the RGB video: click the feature in the thermal video first.');
+    Object.assign(ap, { thermal: pt, step: 'wide', clip: A.cid, t: v.t });
+    A.setView('wide'); toast('Now click the same feature in the RGB video.');
     return;
   }
-  if (v.clip?.sensor !== 'thermal') return toast('Click the same feature in the thermal video.');
+  if (v.clip?.sensor === 'thermal') return toast('Click the same feature in the RGB video.');
   A.alignPick = null;
-  busy(null, async () => { A.update(await api(`flight/${A.fid}/thermal-align`, { clip: ap.clip, media_s: ap.t, wide: ap.wide, thermal: pt })); toast('Pair saved.'); });
+  busy(null, async () => { A.update(await api(`flight/${A.fid}/thermal-align`, { clip: ap.clip, media_s: ap.t, wide: pt, thermal: ap.thermal })); toast('Pair saved.'); });
 };
 A.alignKey = k => { if (k === 'escape') { A.alignPick = null; A.side(); A.viewer.draw(); } };
 A.horizonPick = null;
@@ -665,7 +713,7 @@ function readout() {
     v.pose?.zoom && Math.abs(v.pose.zoom - 1) > 0.01 ? cell('Zoom', `${num(v.pose.zoom, 2)}×`) : null, cell('Position under pointer', where, true));
 }
 document.addEventListener('keydown', ev => {
-  if (!A.viewer?.clip || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && ev.target.type !== 'checkbox') return;
+  if (A.remoteSide || !A.viewer?.clip || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && ev.target.type !== 'checkbox') return;
   const e = translateKey(A, ev);              // this computer's own shortcuts (Settings › Shortcuts), as the program's keys
   if (!e) { ev.preventDefault(); return; }
   if (clipKey(A, e) || A.ann.key(e)) { e.preventDefault(); return; }

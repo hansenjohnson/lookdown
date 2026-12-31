@@ -2,6 +2,13 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.40.0 — 2026-12-31
+
+- **Fixed: the Tools pane in its own window couldn't annotate.** The popped-out window was a separate copy of the program, so its tools (Measure it, a follow's marks, Markup, Fit to horizon, alignment pairs) were armed there while the video was in the main window. The main window now draws the pane in the other window and does everything for it, so the tools act on its video; keys pressed in the popped-out window go to the main one, and its messages and questions show where you are.
+- **Fixed: choppy playback (the 1T flight).** While playing, the map was made again up to ten times a second (about 20 ms each), and with Follow drone on it was moved each time, which redraws every track on it. The drone and its footprint are now moved instead, and the map follows only when the drone nears its edge.
+- **Fixed:** a layer turned off in Layers ▾ still showed what was picked or selected in it (a markup shown on the other video, say): turning a layer off now clears those too. And "null" in Log-video synchronization once batch matching was done.
+- **RGB–thermal alignment** starts each pair on the thermal video (a clear feature is harder to find there), then the RGB video.
+
 ## 0.39.0 — 2026-12-31
 
 - **Zoom is followed, frame by frame.** A DJI camera that zooms in the middle of a clip (digitally, or to its telephoto camera) records its focal length on every frame of its SRT; the lens is now narrowed by as much there, for positions, lengths, measurements and the guides. Before, a zoomed frame was measured as if not zoomed (1.58× too long in the 1T flight's clip 0007 from 164.6 to 239.9 s). Setup › Camera lists the zoomed stretches, and the details under the video show the zoom.

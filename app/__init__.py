@@ -2,7 +2,7 @@
 
 # The one place the version is set (pyproject.toml reads it from here). MAJOR.MINOR.PATCH: MINOR for new features,
 # PATCH for fixes. Before 1.0.0 nothing is kept for older files. See CHANGELOG.md.
-__version__ = "0.39.0"
+__version__ = "0.40.0"
 VERSION_DATE = "2026-12-30"
 
 # The Python versions the program is tested with (released ones). Keep in step with pyproject.toml, the start files'

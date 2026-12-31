@@ -51,6 +51,9 @@ export class Layout {
   /** Put every pane where the settings say. */
   apply() {
     if (!$('#body')) return;
+    // the Tools pane going into a window of its own, or coming back: it is drawn where it now is
+    const sideOut = this.popped.side && this.popped.side !== true ? this.popped.side : null;
+    if (sideOut !== this.sideOut) { this.sideOut = sideOut; setTimeout(() => this.A.sideMoved?.(), 0); }
     const vis = n => !this.hidden(n), s = this.ui.sizes;
     for (const n of Object.keys(PANES)) {
       const el = $('#pane-' + n); el.hidden = !vis(n);

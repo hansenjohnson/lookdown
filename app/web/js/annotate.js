@@ -211,8 +211,8 @@ export class Annotate {
     }
     this.meas.draw(g, v, S, text, show, list => this.recent(list));
     this.mk.draw(g, v, S, text, show);
-    const ap = this.A.alignPick;              // RGB–thermal alignment: the RGB point of the pair being marked, while on the RGB video
-    if (ap?.wide && this.v.clip?.sensor !== 'thermal') drawGlyph(g, 'target', ...S(ap.wide), 6, '#7fffd4');
+    const ap = this.A.alignPick;              // RGB–thermal alignment: the thermal point of the pair being marked, while on the thermal video
+    if (ap?.thermal && this.v.clip?.sensor === 'thermal') drawGlyph(g, 'target', ...S(ap.thermal), 6, '#7fffd4');
     const hp = this.A.horizonPick;            // Fit to horizon: the points marked along the real horizon
     if (hp?.pts.length) {
       const q = hp.pts.map(S);

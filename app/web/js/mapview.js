@@ -94,7 +94,7 @@ export class MapView {
   }
   setFlight(s, clips) {
     this.last.flight = [s, clips]; this.d3?.setFlight(s, clips);
-    this.track.clearLayers(); this.live.clearLayers(); this.vessel.clearLayers(); this.boat.clearLayers(); this.cur = this.mark = null; this.s = s;
+    this.track.clearLayers(); this.live.clearLayers(); this.fpLayer = this.droneLayer = null; this.vessel.clearLayers(); this.boat.clearLayers(); this.cur = this.mark = null; this.s = s;
     if (!s) return;
     const tr = s.vessel?.track;
     if (tr?.utc.length) {             // the vessel's track: a dashed line (broken at gaps) and a dot at each fix, which goes to that moment
@@ -206,16 +206,29 @@ export class MapView {
     }
   }
   /** pos: {lat, lon, heading, footprint?} or null. With `follow` on, the map keeps the drone in the middle. */
+  /** The drone and what its camera sees. Called up to ten times a second while playing, so the drone and its footprint are
+   *  moved, not made again, and following the drone only moves the map when it nears the edge (moving the map redraws
+   *  every track and mark on it). */
   at(pos) {
     this.last.at = pos; this.d3?.at(pos);
-    this.live.clearLayers();
     this.pos = pos;
-    if (!pos) return;
-    if (this.follow) this.m.panTo([pos.lat, pos.lon], { animate: false });
-    if (pos.footprint) L.polygon(pos.footprint, { color: '#c2571a', weight: 1.5, fillOpacity: 0.12, interactive: false }).addTo(this.live);
-    const icon = h('div', { class: 'drone', style: `transform:rotate(${pos.heading}deg);width:26px;height:26px` });
-    icon.innerHTML = '<svg viewBox="0 0 26 26" width="26" height="26"><path d="M13 2 L21 23 L13 18 L5 23 Z" fill="#b03a2e" stroke="#fff" stroke-width="1.5"/></svg>';
-    L.marker([pos.lat, pos.lon], { icon: L.divIcon({ html: icon, className: '', iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false }).addTo(this.live);
+    if (!pos) { this.live.clearLayers(); this.fpLayer = this.droneLayer = null; return; }
+    const ll = [pos.lat, pos.lon];
+    if (this.follow) {
+      const inner = this.m.getBounds().pad(-0.25);
+      if (!pos.approximate || !inner.contains(ll)) this.m.panTo(ll, { animate: false });
+    }
+    if (pos.footprint) {
+      if (this.fpLayer) this.fpLayer.setLatLngs(pos.footprint);
+      else this.fpLayer = L.polygon(pos.footprint, { color: '#c2571a', weight: 1.5, fillOpacity: 0.12, interactive: false }).addTo(this.live);
+    } else if (this.fpLayer) { this.fpLayer.remove(); this.fpLayer = null; }
+    if (!this.droneLayer) {
+      const icon = h('div', { class: 'drone', style: 'width:26px;height:26px' });
+      icon.innerHTML = '<svg viewBox="0 0 26 26" width="26" height="26"><path d="M13 2 L21 23 L13 18 L5 23 Z" fill="#b03a2e" stroke="#fff" stroke-width="1.5"/></svg>';
+      this.droneIcon = icon;
+      this.droneLayer = L.marker(ll, { icon: L.divIcon({ html: icon, className: '', iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false }).addTo(this.live);
+    } else this.droneLayer.setLatLng(ll);
+    this.droneIcon.style.transform = `rotate(${pos.heading}deg)`;
     if (this.mark) this.cursor(this.mark);
   }
   /** The vessel at UTC u (its boat icon, turned to its course over ground), or none. */

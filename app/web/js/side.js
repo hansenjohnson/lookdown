@@ -331,16 +331,16 @@ function alignBox(A) {
   const start = () => {
     if (!A.clip?.thermal) return toast('Open a clip that has a thermal video first.');
     if (A.viewer.playing) A.viewer.pause();
-    A.alignPick = { step: 'wide', clip: A.cid, t: A.viewer.t, wide: null };
-    if (A.ui.view === 'thermal') A.setView('wide'); else { A.side(); A.viewer.draw(); }
-    toast('Click a sharp feature in the RGB video: a corner of the vessel, a buoy, a whale’s blowholes.');
+    A.alignPick = { step: 'thermal', clip: A.cid, t: A.viewer.t, thermal: null };
+    if (A.ui.view !== 'thermal') A.setView('thermal'); else { A.side(); A.viewer.draw(); }
+    toast('Click a clear feature in the thermal video: a corner of the vessel, a buoy, a whale’s blowholes.');
   };
   const way = (x, pos, neg) => Math.abs(x) < 0.005 ? `0° ${pos}` : `${num(Math.abs(x), 2)}° ${x > 0 ? pos : neg}`;
   return h('div', { class: 'box', id: 'thermal-align' },
     h('div', { class: 'row' }, h('b', { class: 'grow' }, 'RGB–thermal alignment',
-      info('The two cameras sit side by side on the gimbal, but the published lenses don’t say exactly how the thermal camera is turned against the wide one (often about a degree: tens of pixels in a 4K picture), or exactly how wide it sees. Click the same sharp feature in the RGB video and then in the thermal video, at the same moment, a few times, spread across the thermal picture. One pair gives its turn left-right and up-down; two, its roll; three or more, its field of view too. The alignment places markups drawn on one video on the other, and thermal positions on the water. It counts as setup (Setup › Review).')),
+      info('The two cameras sit side by side on the gimbal, but the published lenses don’t say exactly how the thermal camera is turned against the wide one (often about a degree: tens of pixels in a 4K picture), or exactly how wide it sees. Click a clear feature in the thermal video (where one is harder to find) and then the same feature in the RGB video, at the same moment, a few times, spread across the thermal picture. One pair gives its turn left-right and up-down; two, its roll; three or more, its field of view too. The alignment places markups drawn on one video on the other, and thermal positions on the water. It counts as setup (Setup › Review).')),
       pick ? null : h('button', { onclick: start }, 'Mark a pair here')),
-    pick ? h('div', { class: 'note' }, h('p', {}, pick.step === 'wide' ? 'Click a sharp feature in the RGB video.' : 'Now click the same feature in the thermal video.'),
+    pick ? h('div', { class: 'note' }, h('p', {}, pick.step === 'thermal' ? 'Click a clear feature in the thermal video.' : 'Now click the same feature in the RGB video.'),
       h('div', { class: 'row' }, h('button', { onclick: () => A.alignKey('escape') }, 'Cancel'))) : null,
     al ? h('p', {}, `Against the RGB camera, the thermal camera points ${way(al.yaw_deg, 'right', 'left')} and ${way(al.pitch_deg, 'up', 'down')}, rolled ${way(al.roll_deg, 'clockwise', 'counterclockwise')}`,
       al.solved?.includes('scale') ? `, and sees ${Math.abs(al.scale - 1) < 0.0005 ? 'as wide as published' : `${num(Math.abs(1 / al.scale - 1) * 100, 1)}% ${al.scale > 1 ? 'narrower' : 'wider'} than published`}` : '', pairs.length ? `, from ${pairs.length} pair${pairs.length === 1 ? '' : 's'}` : '',

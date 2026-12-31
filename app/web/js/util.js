@@ -26,10 +26,16 @@ export async function api(path, body, method) {
   return data;
 }
 
+/** The page messages and dialogs go to: this window's, or the window the Tools pane is popped out into while that one is in
+ *  use (see app.js, sideWin). */
+export let uiDoc = () => document;
+export function setUiDoc(f) { uiDoc = f; }
+
 /** A short message in the corner. `stay` keeps it until it's removed (it is returned). */
 export function toast(text, err = false, stay = false) {
   const t = h('div', { class: 'toast' + (err ? ' err' : ''), role: err ? 'alert' : 'status' }, text);
-  $('#toasts').append(t);
+  const doc = uiDoc();
+  (doc.getElementById('toasts') || doc.body).append(t);
   if (!stay) setTimeout(() => t.remove(), err ? 9000 : 4500);
   return t;
 }
@@ -101,8 +107,10 @@ export function rotation(heading, pitch, roll) {
  *  when there is no time to ask the server for each frame. Close to the server's, not exact: use it only for showing. */
 export function logPose(s, utc, cam) {
   if (!s || utc == null || !cam) return null;
-  const t = s.utc; let hi = t.findIndex(x => x >= utc);
-  if (hi <= 0) return null;
+  const t = s.utc;
+  let lo0 = 0, hi = t.length;                  // the first time at or after utc (by halves: the log can be long)
+  while (lo0 < hi) { const mid = (lo0 + hi) >> 1; if (t[mid] < utc) lo0 = mid + 1; else hi = mid; }
+  if (hi <= 0 || hi >= t.length) return null;
   const lo = hi - 1, f = (utc - t[lo]) / ((t[hi] - t[lo]) || 1);
   if (t[hi] - t[lo] > 3) return null;
   const v = k => { const a = s[k]?.[lo], b = s[k]?.[hi]; return a == null || b == null ? null : a + (b - a) * f; };
@@ -234,7 +242,9 @@ export function vesselSegments(tr) {
 // ------------------------------------------------------------------ info buttons
 let tipEl = null, pinned = null;
 function showTip(btn) {
-  if (!tipEl) { tipEl = h('div', { class: 'info-tip', role: 'tooltip', id: 'info-tip' }); document.body.append(tipEl); }
+  // in the window the button is in (the Tools pane can be in a window of its own)
+  const doc = btn.ownerDocument, win = doc.defaultView, { innerWidth, innerHeight } = win;
+  if (!tipEl || tipEl.ownerDocument !== doc) { tipEl?.remove(); tipEl = h('div', { class: 'info-tip', role: 'tooltip', id: 'info-tip' }); doc.body.append(tipEl); }
   tipEl.replaceChildren(...[btn._tip].flat());
   tipEl.style.display = 'block';
   const r = btn.getBoundingClientRect(), w = Math.min(340, innerWidth - 16);
