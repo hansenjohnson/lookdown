@@ -61,7 +61,7 @@ def test_a_zoomed_stretch_narrows_the_lens(tmp_path, make_video):
     F = p.flight(p.data["flights"][0]["id"])
     c = F.rec["clips"][0]
     assert F.zoom(c, 2.0) == 1.0 and F.zoom(c, 5.0) == 2.0 and F.zoom(c, 7.0) == 1.0
-    assert F.zoomed(c) == [[4.0, 5.97, 2.0]]
+    assert F.zoomed(c) == [[4.0, 5.97, 2.0]] and F.summary()["zoomed"] == {c["id"]: [[4.0, 5.97, 2.0]]}
     assert abs(F.camera(c, 5.0).f / F.camera(c, 2.0).f - 2.0) < 1e-9 and F.camera(c).f == F.camera(c, 2.0).f
     p1, p2 = F.pose(c, 5.0), F.pose(c, 5.0 + 1 / 30)
     assert p1["zoom"] == 2.0 and abs(p1["cam"]["f"] / F.camera(c, 2.0).f - 2.0) < 1e-9

@@ -481,9 +481,29 @@ A.watchJobs = () => {
     else { await A.update(st); if (was && !now?.error) toast('The log is matched to the picture’s movement. See Sync.'); }
   }, 1500);
 };
+/** How far a video was zoomed in at media time t (its SRT's focal length, Setup › Camera › Zoomed in); 1 if never or unknown. */
+function zoomAt(cid, t) {
+  const z = A.flight?.resolved?.zoomed?.[cid]; if (!z) return 1;
+  const s = z.find(([a, b]) => t >= a - 0.02 && t <= b + 0.04);
+  return s ? s[2] : 1;
+}
+/** The timeline's Zoom feed (hidden at first): each clip's zoom along it, where its SRT says. */
+function zoomFeeds() {
+  const f = A.flight, z = f?.resolved?.zoomed; if (!z) return [];
+  const pts = [];
+  for (const c of f.clips) {
+    if (!(c.id in z)) continue;
+    const u0 = A.utc0(c); if (u0 == null) continue;
+    const marks = new Set([0, c.media.duration]);
+    for (let t = 0; t < c.media.duration; t += 1) marks.add(t);
+    for (const [a, b] of z[c.id]) { marks.add(Math.max(0, a - 0.01)); marks.add(a); marks.add(b); marks.add(Math.min(c.media.duration, b + 0.05)); }
+    for (const t of [...marks].sort((x, y) => x - y)) pts.push({ u: u0 + t, v: zoomAt(c.id, t), color: '#0b5f86', group: c.id });
+  }
+  return pts.length ? [{ k: 'zoom', label: () => 'Zoom (×)', n: 2, off: true, group: 'Video', pts }] : [];
+}
 /** Annotations changed: the timeline and map show them too. */
 A.annChanged = () => {
-  A.timeline.setMarks(A.ann.events()); A.timeline.setPoints([...A.ann.fol.feeds(), ...vesselFeeds(A)]);
+  A.timeline.setMarks(A.ann.events()); A.timeline.setPoints([...A.ann.fol.feeds(), ...vesselFeeds(A), ...zoomFeeds()]);
   const m = A.ann.mapData(); A.map.setMarks(m.tracks, m.lines, m.events, it => A.ann.go(it, true, false), m.steps, m.behs);
   headings();
   if (A.page === 'camera') side();
@@ -689,11 +709,16 @@ function onTime(v) {
   if (!v.playing || nowMs - (A.vesselAtMs || 0) > 100) { A.vesselAtMs = nowMs; A.map.vesselAt(utc); }
   $('#clock').textContent = utc == null ? '' : `${fmt.time(utc)} ${fmt.zoneShort()}`;
   A.ann.renderHere(); if (!v.playing) { A.ann.markTable(); headings(); }
-  if (v.pose?.position) { (A.cams ??= {})[v.clip.id] = v.pose.cam; A.map.at(v.pose); }
+  // the lens as it is when not zoomed (a paused frame's pose has the zoom of its moment in it)
+  if (v.pose?.position) { (A.cams ??= {})[v.clip.id] = { ...v.pose.cam, f: v.pose.cam.f / (v.pose.zoom || 1) }; A.map.at(v.pose); }
   else if (v.playing && utc != null && A.series && A.cams?.[v.clip.id]) {
-    // while playing, the camera's view comes from the flight log in the browser, up to ten times a second
+    // while playing, the camera's view comes from the flight log in the browser, up to ten times a second, zoomed as then
     const now = performance.now();
-    if (now - (A.liveAt || 0) > 100) { A.liveAt = now; const lp = logPose(A.series, utc, A.cams[v.clip.id]); if (lp) A.map.at(lp); }
+    if (now - (A.liveAt || 0) > 100) {
+      A.liveAt = now;
+      const base = A.cams[v.clip.id], lp = logPose(A.series, utc, { ...base, f: base.f * zoomAt(v.clip.id, v.t) });
+      if (lp) A.map.at(lp);
+    }
   }
   else if (utc != null && A.series) { const g = k => A.timeline.value(k, utc), lat = g('lat'); A.map.at(lat == null ? null : { lat, lon: g('lon'), heading: g('heading'), height: g('height') }); } else A.map.at(null);
   if (v.playing) sendNav(v, true);

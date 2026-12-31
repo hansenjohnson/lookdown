@@ -2,6 +2,15 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.43.1 — 2026-12-31
+
+- Taken out again: 0.43.0's rewriting of playback copies made before, to give them color tags. The browser shows a copy without them just as it shows one with them (checked), so it changed nothing on screen. The slight change in brightness between paused and playing, on a Mac, is how macOS shows video (brighter than the same frame as a picture), not the copies. New copies still carry their original's color tags, for other players.
+
+## 0.43.0 — 2026-12-31
+
+- **Fixed: the camera's view on the maps didn't follow the zoom while playing** (around 17:23 UTC in the 1T flight). It is narrowed by the zoom of the moment, as on paused frames.
+- **Zoom on the timeline:** a **Zoom (×)** feed (Feeds ▾, off at first), where a clip's SRT records its focal length.
+
 ## 0.42.0 — 2026-12-31
 
 - **Smoother playback on large screens.** While playing, the video element itself is now shown (with the annotations on a canvas above it), so the browser puts its frames on screen in step with the display, in hardware. Before, each frame was painted into a canvas the size of the video pane at the screen's full resolution, which a large high-resolution monitor couldn't keep up with. Paused frames are still the original's exact frames, as before.

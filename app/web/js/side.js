@@ -316,7 +316,7 @@ export function cameraTab(A) {
 /** Where a clip was filmed zoomed in (its SRT's focal length): the lens is narrowed as much there, frame by frame. */
 function zoomNote(A) {
   const z = A.flight.resolved.zoomed || {}, all = [...A.flight.clips, ...A.flight.clips.map(c => c.thermal).filter(Boolean)];
-  const rows = Object.entries(z).flatMap(([id, list]) => list.map(([a, b, k]) => [all.find(c => c.id === id), a, b, k])).filter(r => r[0]);
+  const rows = Object.entries(z).flatMap(([id, list]) => (list || []).map(([a, b, k]) => [all.find(c => c.id === id), a, b, k])).filter(r => r[0]);
   if (!rows.length) return null;
   return h('div', { class: 'box' }, h('b', {}, 'Zoomed in', info('The camera zoomed in (digitally, or to its telephoto camera) for these stretches, as its SRT says. The lens is narrowed as much there, frame by frame, for positions, lengths and the guides. Marks for Fit to horizon or calibration work on zoomed frames too.')),
     h('table', { class: 'kv' }, rows.map(([c, a, b, k]) => h('tr', {}, h('td', {}, h('button', { class: 'link', onclick: () => A.goClip(c.id, a + 0.0002) }, `${c.name} ${num(a, 1)}–${num(b, 1)} s`)), h('td', {}, `${num(k, 2)}×`)))));

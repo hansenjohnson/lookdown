@@ -262,6 +262,16 @@ def make_shared(root: Path, rel: str, progress, stop: threading.Event) -> Path:
     return dest
 
 
+def color_tags(frame) -> dict:
+    """A video's color: range, matrix, primaries and transfer, as the frame says; HD's (BT.709, TV range) where it says
+    nothing. Written into playback copies for players that don't assume HD's for a video that says nothing (the browser
+    does, so copies made without them show the same)."""
+    def v(x, unknown=(0, 2)):
+        return None if x is None or int(x) in unknown else int(x)
+    return {"range": v(getattr(frame, "color_range", None), (0,)) or 1, "matrix": v(getattr(frame, "colorspace", None)) or 1,
+            "primaries": v(getattr(frame, "color_primaries", None)) or 1, "transfer": v(getattr(frame, "color_trc", None)) or 1}
+
+
 def make_proxy(src: Path, dest: Path, progress, stop: threading.Event, width: int = PROXY_WIDTH, preset: str = "superfast") -> None:
     """A small H.264 copy for playing. Frame times are kept exactly, so it lines up with the original."""
     tmp = dest.with_name(dest.name + ".part")
@@ -284,7 +294,10 @@ def make_proxy(src: Path, dest: Path, progress, stop: threading.Event, width: in
             for i, fr in enumerate(c.decode(s)):
                 if stop.is_set():
                     raise InterruptedError
-                first = fr.pts if first is None else first
+                if first is None:             # the original's color tags, for players that would guess otherwise
+                    first, tags = fr.pts, color_tags(fr)
+                    cc = o.codec_context
+                    cc.color_range, cc.colorspace, cc.color_primaries, cc.color_trc = tags["range"], tags["matrix"], tags["primaries"], tags["transfer"]
                 small = fr.reformat(width=w, height=h, format="yuv420p", interpolation="FAST_BILINEAR")
                 small.pts, small.time_base = fr.pts - first, s.time_base
                 small.pict_type = 0

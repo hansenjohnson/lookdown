@@ -435,7 +435,8 @@ class Flight:
                "motion": self.rec.get("motion"), "heading_check": self.heading_check(),
                "height": {"source": self.height_source, "launch_m": self.launch_m, "launch_assumed": self.launch_assumed}, "heading": {"correction_deg": round(corr, 2), "reference": ref},
                "problems": list(dict.fromkeys(self.problems)),
-               "zoomed": {c["id"]: z for c in self.all_clips() if (z := self.zoomed(c))}}
+               # every clip whose zoom is known (its SRT's focal length), with its zoomed stretches (none: never zoomed)
+               "zoomed": {c["id"]: self.zoomed(c) for c in self.all_clips() if c["id"] in self.focal and self.lens(c).get("focal_eq")}}
         if self.laser:
             out["height"].update({k: self.laser[k] for k in ("median", "sd", "used", "readings", "rejected")})
         if self.vessel:

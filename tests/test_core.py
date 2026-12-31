@@ -354,3 +354,16 @@ def test_a_closed_frame_source_opens_again(tmp_path, make_video):
     assert s.image(10)[:2] == b"\xff\xd8" and s.closed is False
     s.close()
     s.close()                              # twice is fine
+
+
+def test_playback_copies_keep_the_originals_color(tmp_path, make_video):
+    """A playback copy carries its original's color tags (or HD's where it has none), for players that would guess."""
+    import threading
+    import av
+    from app import media
+    src = make_video(tmp_path / "a.mp4", n=30, size=(320, 180))
+    new = tmp_path / "new.mp4"
+    media.make_proxy(src, new, lambda x: None, threading.Event(), width=160)
+    with av.open(str(new)) as c:
+        f = next(c.decode(video=0))
+        assert (int(f.color_range), int(f.colorspace), int(f.color_primaries), int(f.color_trc)) == (1, 1, 1, 1)
