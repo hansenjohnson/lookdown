@@ -66,7 +66,7 @@ def fit(F, marks: list[dict]) -> dict:
         p = F.pose(clip, m["media_s"], raw=True)
         if not p.get("position"):
             continue
-        ready.append({"heading": p["heading"], "pitch": p["pitch"], "roll": p["roll"], "cam": F.camera(clip),
+        ready.append({"heading": p["heading"], "pitch": p["pitch"], "roll": p["roll"], "cam": F.camera(clip, m["media_s"]),
                       "dip": dip_deg(p["height"]), "pts": m["pts"]})
     if not ready:
         return {"pitch_deg": 0.0, "roll_deg": 0.0, "n": 0}

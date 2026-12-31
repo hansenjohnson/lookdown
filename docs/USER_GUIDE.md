@@ -203,7 +203,7 @@ The camera's own clock carries the mark to the flight's other clips, so one mark
 
 **Time zones.** Two zones, kept apart:
 
-- **Local time**: the time where the survey was. It is shown beside UTC everywhere (the details under the video, the timeline, tables, exports and subtitles). Changing it changes nothing else. By default it is the same as the camera's clock.
+- **Local time**: the time where the survey was. It is shown beside UTC everywhere (the details under the video, the timeline, tables, exports and subtitles). Changing it changes nothing else. By default it is the time zone where the flight log says the flight was, on its date, with daylight saving (from the world's time zone boundaries; over open water, the nearest coast's within about 300 km). Without a log, it is the camera's clock's. When the two differ, a note under the time zones says so: that's fine if the clips match the log (a drone often keeps the zone it was last set to).
 - **Camera's clock**: the zone the drone's clock (and so its SRT) was set to, even if it was set wrongly. It is what turns the camera's clock into UTC, so changing it moves every clip by whole hours. Finding flights suggests it from the log.
 
 A drone often keeps the zone it was last set to, such as Eastern time on a survey in the Atlantic zone. Then leave the camera's clock as it is (the clips match the log) and set **Local time** to the survey's zone (UTC−3).
@@ -233,6 +233,7 @@ A drone often keeps the zone it was last set to, such as Eastern time on a surve
 - **Calibration**, at the bottom: the objects and their known lengths, then measuring them (see [Calibration](#calibration)).
 - **Guides.** Go to a frame that shows the horizon and tick **Guides** under the picture. The lines come from the logs. The yellow line should lie on the horizon (checking the camera's tilt and height), and the orange line should run down the sun's glint (checking the heading).
 - **Fit to horizon.** If the yellow line lies above or below the real horizon, the log's camera pitch (or roll) is off, as with a gimbal that isn't calibrated. The height hardly matters: from 30 m the horizon is only 0.2° below level. Go to a frame showing the horizon, press **Mark the horizon here**, click two or more points along the real horizon, and press **Save mark** (or Enter; Backspace takes back a point, Escape cancels). A pitch and roll correction is worked out for the whole flight from every mark, and used everywhere (positions on the water, lengths, the guides). It matters most on tilted frames; frames looking straight down barely change. Marks on frames tilted differently tell more: if the guide is off by more the more the camera tilts, the field of view is wrong (the lens's focal length or share of width), which no pitch correction can fix, and the fit suggests by how much. **Clear the correction** removes it. The line follows the camera as it tilts only if the log's clock is right; a line that lags behind the horizon while the camera tilts points to the clocks instead.
+- **Zoom.** A DJI camera can zoom in the middle of a clip, digitally or by switching to its telephoto camera. The SRT records its focal length on every frame, and Lookdown narrows the lens by as much there, frame by frame, for positions, lengths and the guides. **Zoomed in**, in Setup › Camera, lists the stretches, and the details under the video show **Zoom** while it isn't 1×. (A flight whose platform gives no equivalent focal length, or whose videos have no SRT, is taken as never zoomed.)
 
 ## Watching the video
 
@@ -666,11 +667,15 @@ Settings belong to this computer, except where it says *for the whole project*.
 
 ### Settings › Picture
 
+**Presets** keep settings to switch between in one click. The program's own are starting points to try, not rules: **Cut glare** (less sun glitter), **Sharper edges** (the body's outline, for landmarks and widths), **Into the water** (a whale just under the surface), **Callosities** (pale patches on dark skin) and **Thermal contrast**. **Save as a preset…** keeps the settings on screen under a name; your presets are kept on this computer, for every project, and through updates (× deletes one). **None** turns every adjustment off.
+
 Brightness, contrast, saturation, hue, midtones (gamma) and sharpening, and **Invert**, to help see edges. They change only the picture on screen (and saved frames and clips), never a measurement. Midtones and sharpening are slow to draw, so they show on paused frames only. Double-click a slider to reset it; **Reset** resets them all. While any is changed, **Picture adjusted** shows above the video: click it to come here. They are kept on this computer.
 
 ### Settings › Shortcuts
 
-Every key, in one place.
+Every key, in one place. **Your shortcuts** lets you give most actions another key: playing, stepping, showing annotations and switching videos; a follow's states, parts, heading, note and paging; body condition's new measurement, mirror and skip; calibration; Markup's tools; and a clip's start and end. Click the key beside an action, then press the new one (Esc leaves it as it was). The new key works in the old one's place, and the old one then does nothing there. **Reset** puts one back, **Reset all** every one. A key given to two actions that work at the same time is named in a note: the one of the page you're on wins over one that works everywhere. Behavior keys belong to the project, so they're set in Settings › Annotations; a shortcut that clashes with one is named too.
+
+Your shortcuts are kept on this computer, for every project, and through updates: only the keys you changed are kept, so the rest follow the program. Below them, **Every key, as the program has them** lists every key, including combinations that can't be changed.
 
 ### Settings › Annotations
 
@@ -682,7 +687,7 @@ The definitions, **for the whole project**, saved together with the button at th
   - how volume, surface area and BAI are worked out (as in CollatriX) and over what range;
   - the **width template**;
   - the height-to-width ratios, for elliptical volume only;
-  - which grades leave a measurement out of which averages.
+  - **Body Condition Metric Requirements**: which grades leave a measurement out of which averages.
 
 ### Settings › Guide
 

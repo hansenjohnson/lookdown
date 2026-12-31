@@ -21,7 +21,7 @@ from aiohttp import web
 from . import __version__, annotations, assist, branding, clips, config, diag, markup, measure, media, metrics, motion, native, projectmetrics, review, team, timesync, vessel
 from .annotations import AnnotationError
 from .export import PARTS as EXPORT_PARTS
-from .flight import PLATFORMS, thermal_view
+from .flight import PLATFORMS, local_h_of, thermal_view
 from .importers import ImportProblem
 from .project import Project, ProjectError, list_folder, list_projects, make_folder
 
@@ -161,7 +161,7 @@ class App:
                           **({"thermal": {**c["thermal"], "missing": not p.path(c["thermal"]["path"]).is_file(),
                                           "play": self.play_state(p, thermal_view(c))}} if c.get("thermal") else {})} for c in f["clips"]]
                 job = self.jobs.get("motion:" + f["id"])
-                fl.append({**f, "clips": clips, "resolved": s, "reviewed": review.review_state(f), "published": team.publish_state(f), "round": p.rounds.get(f["id"], 1), "local_h": f["tz_h"] if f.get("local_tz_h") is None else f["local_tz_h"], "status": {k: v for k, v in self.flight_status_of(p, f["id"]).items() if k != "history"},
+                fl.append({**f, "clips": clips, "resolved": s, "reviewed": review.review_state(f), "published": team.publish_state(f), "round": p.rounds.get(f["id"], 1), "local_h": local_h_of(f), "status": {k: v for k, v in self.flight_status_of(p, f["id"]).items() if k != "history"},
                            "viewing": ({k: self.viewing[f["id"]][k] for k in ("assignment", "analyst", "round", "synced_at")} if f["id"] in self.viewing else None), "start_utc": p.rough_start(f), "motion_job": job and {k: job[k] for k in ("progress", "error", "clip", "queued") if k in job}})
             pj = self.jobs.get("prepare")
             out["prepare"] = pj and {k: v for k, v in pj.items() if k != "stop"}
@@ -679,7 +679,11 @@ class App:
             from . import align
             f = p.flight(fid)
             c = next((x for x in f.rec["clips"] if x.get("thermal")), None)
-            got = align.fit(f.camera(c), f.camera(f.sibling(c), aligned=False), pairs) if pairs and c else None
+            with_cams = []
+            for q in pairs:            # each at its own moment's zoom
+                qc = f.clip(q["clip"]) or c
+                with_cams.append({**q, "wc": f.camera(qc, q["media_s"]), "tc": f.camera(f.sibling(qc), q["media_s"], aligned=False)})
+            got = align.fit(f.camera(c), f.camera(f.sibling(c), aligned=False), with_cams) if pairs and c else None
             rec["thermal_align"] = {**got, "pairs": pairs} if got else None
             p.save()
         await self.run(work)

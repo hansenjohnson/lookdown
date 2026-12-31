@@ -34,6 +34,20 @@ async def main():
         await P.top("Project"); await P.sub("Current"); await P.wait(1500)
         heads = await js("[...document.querySelectorAll('#side-body h3')].map(x=>x.textContent)")
         check(any(x.startswith("Batch processing") for x in heads) and await pg.locator('#motion-box').count() == 1, "Project › Current: Batch processing, with log-video synchronization", heads)
+        await P.wait(1200)
+        check("null" not in await js("document.getElementById('motion-box').innerText"), "nothing stray in the batch box", await js("document.getElementById('motion-box').innerText"))
+        # while matching runs, only its own box is drawn again: the rest of the page (and what's typed in it) stays
+        go = pg.locator('#motion-box button', has_text="Match")
+        if await go.count() and not await go.first.is_disabled():
+            await go.first.click(); await P.wait(1500)
+            await js("document.getElementById('side-body').firstElementChild.dataset.mark = '1'")
+            await P.wait(6000)
+            stays = await js("document.getElementById('side-body').firstElementChild?.dataset.mark === '1'")
+            busy_ = await js("document.getElementById('motion-box').innerText")
+            check(stays, "matching in the background doesn't redraw the page", busy_[:120])
+            stop = pg.locator('#motion-box button:text-is("Stop")')
+            if await stop.count():
+                await stop.click(); await P.wait(1500)
         check(await pg.locator('[aria-label="New project name"]').count() == 0, "no New project while a project is open")
         check(await js("__app.timeline.feeds().some(f=>f.id==='battery') && __app.series.battery?.some(v=>v!=null)"), "the battery's charge, a feed for the timeline")
         flight = await js("[__app.flight.vessel?.path, !!__app.flight.log]")

@@ -38,3 +38,5 @@ See [docs/DEVELOPERS.md](docs/DEVELOPERS.md): how the program is put together, t
 ## License
 
 Free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later).
+
+`app/data/timezones.bin` (time zones, for local time from a flight's position) is made from [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder)'s boundaries, © OpenStreetMap contributors, and is under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/); `tools/build_timezones.py` makes it.

@@ -12,7 +12,7 @@ dependencies = {file = ["requirements.txt"]}
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["web/**/*", "platforms/*.json"]
+app = ["web/**/*", "platforms/*.json", "data/*.bin"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

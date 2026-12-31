@@ -52,7 +52,7 @@ function playbackBox(A) {
     clearTimeout(preparePoll);
     preparePoll = setTimeout(async () => { const st = await api('state').catch(() => null); if (!st || A.state.project?.folder !== st.project?.folder) return;
       if (st.prepare?.done) return A.update(st);       // finished: the clip on screen plays from its new copy
-      A.state = st; if (A.page === 'project') A.side(); }, 1500);
+      A.state = st; document.getElementById('playback-box')?.replaceWith(playbackBox(A)); }, 1500);       // only this box: typing elsewhere goes on
   } else {
     const note = h('p', { class: 'muted' }, 'Looking…'), which = h('div');
     const show = h('button', { hidden: true, title: 'Open the folder of playback copies, in the data folder', onclick: e => busy(e.target, () => api('reveal', { which: 'playback' })) }, 'Show copies folder');
@@ -72,7 +72,7 @@ function playbackBox(A) {
 
 /** Batch processing › Log-video synchronization: match every flight's log to its picture's movement (Setup › Sync), one
  *  flight after another. */
-let motionPoll = null;
+let motionPoll = null, motionOpen = false, wasBusy = false;
 function motionBatchBox(A) {
   const box = h('div', { class: 'box', id: 'motion-box' });
   const head = h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Log-video synchronization',
@@ -89,11 +89,14 @@ function motionBatchBox(A) {
     box.replaceChildren(head,
       h('p', {}, Object.entries(n).map(([k, v]) => `${v} ${NAMES[k] || k}`).join(' · ')),
       run ? h('p', {}, `Reading ${run.name}${run.clip ? `, ${run.clip}` : ''}: ${Math.round(100 * (run.progress || 0))}%`) : null,
-      h('details', {}, h('summary', {}, 'Each flight'), h('table', { class: 'kv' }, M.flights.map(f => h('tr', {}, h('td', {}, f.name),
+      h('details', { open: motionOpen, ontoggle: e => { motionOpen = e.target.open; } }, h('summary', {}, 'Each flight'), h('table', { class: 'kv' }, M.flights.map(f => h('tr', {}, h('td', {}, f.name),
         h('td', {}, !f.log ? h('span', { class: 'muted' }, 'no log') : f.state === 'matched' ? `matched ±${num(f.sigma_s, 2)} s` : h('span', { class: f.state === 'failed' || f.state === 'error' ? 'note' : 'muted', title: f.why || '' }, NAMES[f.state] + (f.why ? `: ${f.why}` : ''))))))),
       !busyNow && n.matched ? h('button', { class: 'link', onclick: e => { if (confirm('Match every flight again, including those already matched?')) busy(e.target, async () => { const r = await api('project/motion', { redo: true }); A.update(r.state); }); } }, 'Match every flight again') : null);
     clearTimeout(motionPoll);
-    if (busyNow) motionPoll = setTimeout(() => { if (A.page === 'project') A.side(); }, 2000);
+    // while it runs, only this box is drawn again (the rest of the page, and anything being typed, stays as it is)
+    if (busyNow) motionPoll = setTimeout(() => { const el = document.getElementById('motion-box'); if (el && A.page === 'project') el.replaceWith(motionBatchBox(A)); }, 2000);
+    else if (wasBusy) { wasBusy = false; api('state').then(st => A.update(st)).catch(() => {}); }      // finished: the flights' setup and readiness
+    if (busyNow) wasBusy = true;
   }).catch(e => box.replaceChildren(head, h('p', { style: 'color:var(--alert)' }, e.message)));
   return box;
 }

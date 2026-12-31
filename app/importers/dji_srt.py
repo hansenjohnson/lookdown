@@ -1,4 +1,5 @@
-"""DJI subtitle (.SRT) files: one block per video frame, with the camera's clock and position."""
+"""DJI subtitle (.SRT) files: one block per video frame, with the camera's clock and position, and the lens's 35 mm equivalent
+focal length (focal_len), which changes when the camera zooms (digitally, or to another camera such as a telephoto)."""
 from __future__ import annotations
 
 import re
@@ -26,15 +27,15 @@ def read(path: Path) -> dict:
         h, m, s, ms = (int(x) for x in cue.groups())
         y, mo, d, hh, mm, ss, frac = (int(x) for x in when.groups())
         clock = datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc).timestamp() + frac / 1000
+        f = _num(block, "focal_len")
         rows.append([h * 3600 + m * 60 + s + ms / 1000, clock, _num(block, "latitude"), _num(block, "longitude"),
-                     _num(block, "rel_alt")])
-        if focal is None:
-            f = _num(block, "focal_len")
-            focal = None if np.isnan(f) else f
+                     _num(block, "rel_alt"), f])
+        if focal is None and not np.isnan(f):
+            focal = f
     if len(rows) < 2:
         raise ValueError("no frame times were found in it")
     a = np.array(rows)
     gap = a[:, 1] - a[:, 0]
-    return {"media_t": a[:, 0], "clock": a[:, 1], "lat": a[:, 2], "lon": a[:, 3], "height": a[:, 4],
+    return {"media_t": a[:, 0], "clock": a[:, 1], "lat": a[:, 2], "lon": a[:, 3], "height": a[:, 4], "focal": a[:, 5],
             "meta": {"blocks": len(a), "clock_start": float(np.median(gap)),     # naive local time of media time 0
                      "clock_jitter_s": float(np.std(gap)), "focal_len": focal}}

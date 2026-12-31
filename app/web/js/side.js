@@ -2,6 +2,7 @@
 // and measure.js; Metrics and Settings › Annotations in annotate.js; Project in project.js.
 import { changelog, markdown } from './guide.js';
 import { h, api, busy, toast, clock, day, zone, num, dur, MOD, UNIT_CHOICES, DEFAULT_UNITS, fmt, info } from './util.js';
+import { keyEditor } from './keymap.js';
 import { frameAndClip, whereTo, shown, saveFile } from './clipexport.js';
 
 const ZONES = Array.from({ length: 53 }, (_, i) => -12 + i / 2);
@@ -167,13 +168,14 @@ export function syncTab(A) {
     h('h2', {}, 'Time zones'),
     h('div', { class: 'field' },
       h('span', {}, 'Local time'), h('select', { 'aria-label': 'Local time zone', onchange: e => busy(e.target, async () => A.update(await api('flight/' + f.id, { local_tz_h: e.target.value === '' ? null : +e.target.value }, 'PATCH'))) },
-        h('option', { value: '', selected: f.local_tz_h == null }, `Same as the camera’s clock (${zone(f.tz_h)})`),
+        h('option', { value: '', selected: f.local_tz_h == null }, f.position_tz ? `Where the flight was: ${f.position_tz.zone.replace(/_/g, ' ')} (${zone(f.position_tz.offset_h)})` : `Same as the camera’s clock (${zone(f.tz_h)})`),
         ...ZONES.map(z => h('option', { value: String(z), selected: z === f.local_tz_h }, zone(z)))),
       h('span', {}, 'Camera’s clock'), h('select', { 'aria-label': 'Time zone the camera’s clock was set to', onchange: e => {
         if (!confirm(`This moves every clip ${Math.abs(+e.target.value - f.tz_h)} h, so its times no longer match the log. Change it only if the clips’ times are wrong by whole hours. To change only the local time shown, use Local time above. Change the camera’s zone?`)) return A.side();
         busy(e.target, async () => A.update(await api('flight/' + f.id, { tz_h: +e.target.value }, 'PATCH')));
       } }, ZONES.map(z => h('option', { value: String(z), selected: z === f.tz_h }, zone(z))))),
-    more('Local time is the time where the survey was, shown beside UTC everywhere and in exports. Changing it changes nothing else.',
+    f.position_tz && f.position_tz.offset_h !== f.tz_h ? h('p', { class: 'note' }, `The camera’s clock was on ${zone(f.tz_h)}, but where the flight was (${f.position_tz.zone.replace(/_/g, ' ')}), local time was ${zone(f.position_tz.offset_h)} that day. That’s fine if the clips match the log (a drone often keeps the zone it was last set to); local time is shown as ${zone(f.local_h)}.`) : null,
+    more('Local time is the time where the survey was, shown beside UTC everywhere and in exports. Changing it changes nothing else. By default it is the time zone where the flight log says the flight was, on its date (with daylight saving), from the world’s time zone boundaries (timezone-boundary-builder, © OpenStreetMap contributors, ODbL); over open water, the nearest coast’s within about 300 km.',
       'The camera’s clock is the zone the drone’s clock (and its SRT) was set to, even if wrongly, such as a drone still on Eastern time in the Atlantic zone. It turns the camera’s clock into UTC, so changing it moves the clips.'),
     h('h3', {}, 'GPS clock'),
     c && [h('div', { class: 'row' }, h('button', { onclick: () => A.viewer.stepFrames(-1) }, '‹ Frame'), h('button', { onclick: () => A.viewer.stepFrames(1) }, 'Frame ›'), reading, h('button', { class: 'primary', onclick: mark }, 'Set')),
@@ -295,6 +297,7 @@ export function cameraTab(A) {
     f.camera && h('button', { onclick: e => save({ camera: null }, e.target) }, 'Restore the platform’s values'),
     more(by ? (auto ? `The share of width used is chosen by each clip’s frame rate (${rule}).` : 'The share of width used is set for this flight, for every clip. Empty it to choose it by frame rate again.') +
       (clip ? ` ${clip.name}: ${clip.media.width}×${clip.media.height} at ${num(fps, 2)} fps, so ${used}.` : '') : null, f.camera ? null : P.camera_note),
+    zoomNote(A),
     P.thermal && thermalLens(P, f),
     f.clips.some(c => c.thermal) && alignBox(A),
     heightSection(A),
@@ -308,6 +311,15 @@ export function cameraTab(A) {
     more('Go to a frame that shows the horizon and tick Guides under the picture. The lines come from the logs: the yellow one should lie on the horizon, and the orange one should run down the sun’s glint.'),
     horizonFit(A),
     calibrationSection(A)];
+}
+
+/** Where a clip was filmed zoomed in (its SRT's focal length): the lens is narrowed as much there, frame by frame. */
+function zoomNote(A) {
+  const z = A.flight.resolved.zoomed || {}, all = [...A.flight.clips, ...A.flight.clips.map(c => c.thermal).filter(Boolean)];
+  const rows = Object.entries(z).flatMap(([id, list]) => list.map(([a, b, k]) => [all.find(c => c.id === id), a, b, k])).filter(r => r[0]);
+  if (!rows.length) return null;
+  return h('div', { class: 'box' }, h('b', {}, 'Zoomed in', info('The camera zoomed in (digitally, or to its telephoto camera) for these stretches, as its SRT says. The lens is narrowed as much there, frame by frame, for positions, lengths and the guides. Marks for Fit to horizon or calibration work on zoomed frames too.')),
+    h('table', { class: 'kv' }, rows.map(([c, a, b, k]) => h('tr', {}, h('td', {}, h('button', { class: 'link', onclick: () => A.goClip(c.id, a + 0.0002) }, `${c.name} ${num(a, 1)}–${num(b, 1)} s`)), h('td', {}, `${num(k, 2)}×`)))));
 }
 
 /** RGB–thermal alignment: the same feature clicked in a clip's RGB video and then its thermal video, a few times, gives how
@@ -485,7 +497,11 @@ export function shortcutsTab(A) {
     ['I O', 'Making a clip: start or end it at the frame on screen'], [cats, 'Step 3: its category (None, Measurement, Region of interest, Showcase, Flag, Issue, Other)'],
     ['Esc', 'Cancel the markup being made'], ['Delete', 'Delete the selected markup']];
   const exp = [['I', 'Start the clip at the frame on screen (or drag its start bar on the timeline)'], ['O', 'End the clip at the frame on screen (or drag its end bar)']];
-  return [h('h2', {}, 'Shortcuts', info('Behavior keys and colors are set in Settings › Annotations. The ← → step is set in General.')), table(keys), h('h3', {}, 'Annotate › Follow'), table(follow), h('h3', {}, 'Annotate › Body Condition'), table(meas), h('h3', {}, 'Annotate › Markup'), table(mk), h('h3', {}, 'Setup › Camera › Calibration'), table(cal), h('h3', {}, 'Export'), table(exp)];
+  return [h('h2', {}, 'Shortcuts', info('Behavior keys and colors are the project’s, set in Settings › Annotations. The ← → step is set in General.')),
+    ...keyEditor(A),
+    h('details', { class: 'more', style: 'margin-top:14px' }, h('summary', {}, 'Every key, as the program has them'),
+      h('p', { class: 'muted' }, 'The program’s own keys; those changed above work in their place.'),
+      table(keys), h('h3', {}, 'Annotate › Follow'), table(follow), h('h3', {}, 'Annotate › Body Condition'), table(meas), h('h3', {}, 'Annotate › Markup'), table(mk), h('h3', {}, 'Setup › Camera › Calibration'), table(cal), h('h3', {}, 'Export'), table(exp))];
 }
 
 /** What this program is, what it runs on, and where it keeps things. */

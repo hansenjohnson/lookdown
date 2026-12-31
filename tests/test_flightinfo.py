@@ -131,3 +131,33 @@ def test_fit_to_horizon():
     marks = [{**m, "pts": _horizon_pixels(wide, h, p, r, 30)} for m, (h, p, r) in zip(marks, true)]
     p3, res3 = horizon._solve(marks, (0, 1, 2))
     assert abs(p3[2] - 1.08) < 0.01 and abs(p3[0] + 1.2) < 0.05
+
+
+def test_local_time_from_where_the_flight_was(tmp_path, make_video):
+    """The time zone at a place (land, territorial waters, and the nearest coast's offshore), and a flight's local time by
+    default from its log's position on its date, apart from the camera's clock."""
+    from app import timezones
+    assert timezones.zone_at(47.71, -63.53) == "America/Moncton"            # the Gulf of St. Lawrence
+    assert timezones.zone_at(43.0, -69.0) == "America/New_York"             # the Gulf of Maine, beyond territorial waters
+    assert timezones.zone_at(36.0, -40.0) == "Etc/GMT+3"                    # mid-Atlantic: the nautical zone
+    assert timezones.zone_at(-34.5, 19.0) == "Africa/Johannesburg"
+    summer, winter = 1786641654, 1798700000                                 # August and December 2026
+    assert timezones.local_at(47.71, -63.53, summer)["offset_h"] == -3 and timezones.local_at(47.71, -63.53, winter)["offset_h"] == -4
+    d = setup_flight(tmp_path, make_video)
+
+    async def go():
+        async with TestClient(TestServer(App().build())) as c:
+            async def call(m, path, body=None):
+                r = await c.request(m, "/api/" + path, json=body, headers=H)
+                return r.status, await r.json()
+            await call("POST", "project/new", {"name": "P", "data_root": str(d)})
+            _, found = await call("POST", "scan", {})
+            _, st = await call("POST", "flights", {"flights": found["flights"]})
+            f = st["project"]["flights"][0]
+            st = await (await c.get("/api/state", headers={**H, "X-Flight": f["id"]})).json()      # the flight worked out
+            f = st["project"]["flights"][0]
+            where = f["position_tz"]
+            assert where and where["zone"] and f["local_h"] == where["offset_h"]
+            _, st = await call("PATCH", f"flight/{f['id']}", {"local_tz_h": 2})
+            assert st["project"]["flights"][0]["local_h"] == 2
+    asyncio.run(go())

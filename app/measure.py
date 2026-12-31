@@ -323,11 +323,12 @@ def _bai_parabola(L, pct, val, rng):
 # ---------------------------------------------------------------- the camera, for exports
 def camera_info(F, clip, p) -> dict:
     """What another program needs to measure the same frame: the camera's height, lens and pointing."""
-    cam = F.camera(clip)
+    cam = F.camera(clip, p.get("media_s"))
     prof = F.lens(clip)
+    zoom = F.zoom(clip, p["media_s"]) if p.get("media_s") is not None else 1.0
     sensor_w = prof["sensor_width_mm"] * prof.get("used_width", 1.0)
     out = {"platform": F.profile.get("name", F.rec.get("platform")), "image_width_px": cam.width, "image_height_px": cam.height,
-           "focal_length_mm": prof["focal_mm"], "sensor_width_mm": round(sensor_w, 4), "pixel_size_mm": round(sensor_w / cam.width, 7),
+           "focal_length_mm": round(prof["focal_mm"] * zoom, 4), "zoom": round(zoom, 3), "sensor_width_mm": round(sensor_w, 4), "pixel_size_mm": round(sensor_w / cam.width, 7),
            "focal_length_px": round(cam.f, 2), "lens_distortion": list(cam.dist), "height_source": F.height_source}
     if p.get("position"):
         out.update(lat=round(p["lat"], 8), lon=round(p["lon"], 8), altitude_m=round(p["height"], 3), heading_deg=round(p["heading"], 2),

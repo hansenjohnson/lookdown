@@ -274,3 +274,5 @@ table.saves td { padding: 2px 6px 2px 0; }
 /* the subtabs stay at the top of the pane while its page scrolls */
 #side-body > .subtabs { position:sticky; top:-12px; z-index:6; background:var(--panel); margin:-12px -12px 12px; padding:12px 12px 8px; }
 #side-body:has(> .subtabs) .guide-toc { top:44px; }
+
+button.keybtn { border:0; background:none; padding:0; cursor:pointer; } button.keybtn.changed kbd { border-color:var(--accent); color:var(--accent); } button.keybtn.on kbd { background:var(--accent); color:#fff; }

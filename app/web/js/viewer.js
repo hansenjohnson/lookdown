@@ -220,7 +220,7 @@ export class Viewer {
       if (seen) { g.font = '600 12px system-ui'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.75)'; g.strokeText(label, seen[0] + 6, seen[1] - 7); g.fillStyle = color; g.fillText(label, seen[0] + 6, seen[1] - 7); }
     };
     const arc = []; for (let a = -60; a <= 60; a += 2) arc.push(directionToPixel(p, p.heading + a, dip));
-    line(arc, '#ffd166', 'Horizon, from the log');
+    line(arc, '#ffd166', 'Horizon');
     if (p.sun[1] > 0) { const up = []; for (let e = p.sun[1]; e >= -60; e -= 2) up.push(directionToPixel(p, p.sun[0], e)); line(up.reverse(), '#ff9f7a', 'Sun’s bearing'); }
     g.restore();
   }

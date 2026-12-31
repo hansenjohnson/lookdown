@@ -14,7 +14,7 @@ from . import measure
 
 LEVEL = {"good": "ok", "fair": "warn", "poor": "warn", "none": "missing"}
 # what in a flight's record isn't setup (and so doesn't make a review out of date)
-NOT_SETUP = ("reviewed", "published", "name", "notes")       # (metadata is checked in the review, so a change to it shows)
+NOT_SETUP = ("reviewed", "published", "name", "notes", "position_tz")       # (metadata is checked in the review, so a change to it shows)
 
 
 def fingerprint(rec: dict) -> str:

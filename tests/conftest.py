@@ -64,8 +64,9 @@ def write_airdata(path, start=T0, seconds=200, step=0.1, feet=True):
     return path
 
 
-def write_srt(path, start, seconds=100, fps=30, tz=-3):
-    """An SRT whose camera clock reads `start` + tz hours when the flight's own time is start - T0."""
+def write_srt(path, start, seconds=100, fps=30, tz=-3, zoom=None):
+    """An SRT whose camera clock reads `start` + tz hours when the flight's own time is start - T0. zoom: (from, to, focal_len)
+    in media seconds, a stretch filmed zoomed in (focal_len 24 otherwise)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     out = []
 
@@ -77,7 +78,7 @@ def write_srt(path, start, seconds=100, fps=30, tz=-3):
         la, lo, h, *_ = (float(x) for x in fly(start - T0 + s))
         w = datetime.fromtimestamp(start + s + tz * 3600, timezone.utc)
         out.append(f"{i + 1}\n{hms(s)} --> {hms(s + 1 / fps)}\n<font size=\"28\">FrameCnt: {i + 1}, DiffTime: 33ms\n{w:%Y-%m-%d %H:%M:%S}.{w.microsecond // 1000:03d}\n"
-                   f"[iso: 400] [focal_len: 24.00] [latitude: {la:.5f}] [longitude: {lo:.5f}] [rel_alt: {h:.3f} abs_alt: 1.0] </font>\n")
+                   f"[iso: 400] [focal_len: {zoom[2] if zoom and zoom[0] <= s < zoom[1] else 24:.2f}] [latitude: {la:.5f}] [longitude: {lo:.5f}] [rel_alt: {h:.3f} abs_alt: 1.0] </font>\n")
     path.write_text("\n".join(out))
     return path
 

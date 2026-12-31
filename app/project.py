@@ -195,10 +195,14 @@ class Project:
         """One flight worked out, kept until its record or the data folder changes (so editing one flight doesn't redo them all)."""
         rec = self.record(fid)
         # (its review and publishing don't change what's worked out)
-        key = json.dumps([{k: v for k, v in rec.items() if k not in ("reviewed", "published", "meta", "list_row")}, str(self.root)], sort_keys=True, default=str)
+        key = json.dumps([{k: v for k, v in rec.items() if k not in ("reviewed", "published", "meta", "list_row", "position_tz")}, str(self.root)], sort_keys=True, default=str)
         got = self._flights.get(fid)
         if not got or got[0] != key:
             got = self._flights[fid] = (key, Flight(json.loads(json.dumps(rec)), self.path))
+            # where the flight was, kept in its record, so that the list of flights shows local times without working
+            # every flight out (saved with the project's next change)
+            if got[1].position_tz != rec.get("position_tz"):
+                rec["position_tz"] = got[1].position_tz
         return got[1]
 
     def worked_out(self, fid: str) -> bool:

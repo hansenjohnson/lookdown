@@ -1,7 +1,7 @@
 {
   "name": "DJI Mavic 3",
   "match": {"encoder": ["DJIMavic3", "DJI Mavic3", "DJI Mavic 3", "FC4170"], "srt": true},
-  "camera": {"focal_mm": 12.01, "sensor_width_mm": 17.3, "used_width": 1.0, "dist": [0, 0, 0, 0, 0]},
+  "camera": {"focal_eq": 24, "focal_mm": 12.01, "sensor_width_mm": 17.3, "used_width": 1.0, "dist": [0, 0, 0, 0, 0]},
   "camera_note": "From DJI's published 84 degree field of view (24 mm equivalent). Not calibrated.",
   "heading_ref": "magnetic",
   "heading_note": "AirData's gimbal heading was magnetic in the test flight of 2026-08-14, checked against the sun."

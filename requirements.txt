@@ -5,3 +5,4 @@ numpy>=1.26,<3
 av>=14,<20          # reads video; its wheels bring FFmpeg, so nothing else has to be installed
 pillow>=10,<14
 pygeomag>=1.1,<2    # World Magnetic Model, for magnetic declination
+tzdata>=2024.1        # time zones by date (for local time from the flight's position); Windows' Python has no database of its own

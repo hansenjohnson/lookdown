@@ -2,6 +2,18 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.39.0 — 2026-12-31
+
+- **Zoom is followed, frame by frame.** A DJI camera that zooms in the middle of a clip (digitally, or to its telephoto camera) records its focal length on every frame of its SRT; the lens is now narrowed by as much there, for positions, lengths, measurements and the guides. Before, a zoomed frame was measured as if not zoomed (1.58× too long in the 1T flight's clip 0007 from 164.6 to 239.9 s). Setup › Camera lists the zoomed stretches, and the details under the video show the zoom.
+- **Fixed: Fit to horizon on the 1T flight.** One mark was on a zoomed frame, so no pitch correction could fit both. With the zoom followed, the flight's frames agree on a steady gimbal bias of about 1.6° (the camera pointing further down than recorded), which Fit to horizon corrects.
+- **Local time from where the flight was:** by default, the time zone where the flight log says the flight was, on its date, with daylight saving (from timezone-boundary-builder's boundaries, built in; offshore, the nearest coast's). A note in Setup › Sync says when the camera's clock was on another zone.
+- **Picture presets** (Settings › Picture): five starting points (Cut glare, Sharper edges, Into the water, Callosities, Thermal contrast), and your own, saved by name on this computer.
+- **Your own shortcuts** (Settings › Shortcuts): most actions can be given another key; kept on this computer, for every project, and through updates.
+- **Fixed:** "null" in Batch processing's Log-video synchronization; and while batch processing ran, the whole side pane was drawn again every 2 s, so it flickered and typing in a box was lost. Now only the batch box is.
+- The 3D map's cursor is drawn after the sea, so it's no longer nearly hidden, and a little bigger.
+- Guides: the yellow line is labeled "Horizon". Settings › Annotations: the grade table is headed **Body Condition Metric Requirements**.
+- Requires the tzdata package (installed by the start files).
+
 ## 0.38.0 — 2026-12-31
 
 - **Markup shows on both videos** of a clip filmed with a thermal video: a point, path or polygon drawn on the thermal video is also drawn on the RGB video at the same moment, and the other way round. There it is dashed, labeled *from thermal* (or *from RGB*), and only to look at; selecting it offers **Show the thermal video** (or RGB) to change it. The markup still records the video and frame it was drawn on (shown in the table's Tool column).

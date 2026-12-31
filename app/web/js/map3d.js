@@ -20,7 +20,7 @@ const FAR = 3;              // a ray that misses the water is drawn this many ca
 export const LAYERS_3D = [['track', 'Flight path'], ['drops', 'Altitude lines'], ['ends', 'Start and end'], ['view', 'Camera view'],
   ['marks', 'Annotations'], ['vessel', 'Vessel'], ['grid', 'Grid'], ['coast', 'Coastline']];
 const BOAT = { length: 15, beam: 5, hull: 2, height: 5 };          // the survey vessel in 3D, meters: hull above the water, and to the cabin's top
-const PX = { mark: 7, arrow: 30, blow: 32, other: 9, drone: 18, cursor: 6, end: 11, vessel: 26 };       // sizes on screen, in pixels, at any zoom
+const PX = { mark: 7, arrow: 30, blow: 32, other: 9, drone: 18, cursor: 9, end: 11, vessel: 26 };       // sizes on screen, in pixels, at any zoom
 
 export class Map3D {
   constructor(el, onpick, onUTC, opts = {}) {
@@ -375,7 +375,8 @@ export class Map3D {
     this.mark = spot; if (!this.o) return;
     if (this.curMesh) { this.G.drone.remove(this.curMesh); this.sized = this.sized.filter(([o]) => o !== this.curMesh); this.curMesh = null; }
     if (spot) {          // drawn last and through everything, so nothing (the boat, say) hides it
-      const m = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 8), new THREE.MeshBasicMaterial({ color: C.cursor, depthTest: false }));
+      // transparent (at full opacity) so it is drawn in the last pass, after the sea, which is see-through and would cover it
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.5, 16, 10), new THREE.MeshBasicMaterial({ color: C.cursor, depthTest: false, depthWrite: false, transparent: true, opacity: 1 }));
       m.renderOrder = 999; m.position.copy(this.v(spot.lat, spot.lon, 0.3)); this.curMesh = this.keep(m, PX.cursor, this.G.drone);
     }
     this.render();

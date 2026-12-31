@@ -52,6 +52,13 @@ export const zone = tz => 'UTC' + (tz ? (tz < 0 ? '−' : '+') + Math.floor(Math
 export const dur = s => `${Math.floor(s / 60)}:${p2(Math.floor(s % 60))}`;
 export const num = (x, n = 1, unit = '') => x == null ? '–' : x.toFixed(n).replace('-', '−') + unit;
 
+// replaceChildren and append write null, undefined and false as the words "null"…, and don't take arrays: here they leave
+// them out and take arrays, as h() does, so a child that isn't there is simply not there
+for (const name of ['replaceChildren', 'append']) {
+  const was = Element.prototype[name];
+  Element.prototype[name] = function (...kids) { return was.apply(this, kids.flat(Infinity).filter(k => k != null && k !== false)); };
+}
+
 // ------------------------------------------------------------------ camera geometry (the same as app/geo.py; tests compare them)
 const MIN_DEPRESSION = Math.sin(3 * Math.PI / 180);
 export function toSurface(pose, x, y) {

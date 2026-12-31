@@ -1,5 +1,7 @@
 """The survey vessel: its clock check in Sync, its timeline feeds and points, the boat on the 2D and 3D maps, and the
 vessel's columns in the steps. Uses the project the main walkthrough made."""
+import asyncio
+
 from playwright.async_api import async_playwright
 
 import lib
@@ -44,6 +46,28 @@ async def main():
         check(await pg.locator('#picture-btn').is_visible() and await js("__app.ui.picture.brightness") == 140, "Settings › Picture: brightness changed, and the video says so")
         await pg.click('#side-body button:text-is("Reset")'); await P.wait(400)
         check(await pg.locator('#picture-btn').is_hidden(), "… reset")
+        await pg.click('#side-body button.chipbtn:text-is("Sharper edges")'); await P.wait(500)
+        check(await js("JSON.stringify(__app.ui.picture)") == '{"contrast":140,"sharpen":1.2}' and await pg.locator('#picture-btn').is_visible(), "a preset applied")
+        pg.once("dialog", lambda d: asyncio.ensure_future(d.accept("My edges")))
+        await pg.click('#side-body button:text-is("Save as a preset…")'); await P.wait(800)
+        check(await js("__app.ui.picture_presets.map(x=>x.name)") == ["My edges"], "saved as a preset of this computer's")
+        await pg.click('#side-body button:text-is("None")'); await P.wait(400)
+        await pg.click('#side-body button.chipbtn:text-is("My edges")'); await P.wait(400)
+        check(await js("__app.ui.picture.sharpen") == 1.2, "… and used again")
+        await js("__app.ui.picture_presets = []; __app.ui.picture = {}; __app.viewer.setPicture({}); __app.saveUI()")
+        # a shortcut of this computer's own: Q for showing and hiding annotations, and L then does nothing
+        await P.sub("Shortcuts"); await P.wait(500)
+        await pg.click('#side-body [aria-label="Key for Show or hide the annotations on the video"]'); await P.wait(200)
+        await pg.keyboard.press("q"); await P.wait(500)
+        check(await js("__app.ui.keys.layers") == "q", "Q chosen for showing and hiding annotations")
+        on = await js("__app.ui.layers?.on !== false")
+        await P.key("q"); check(await js("__app.ui.layers?.on !== false") != on, "Q now hides them")
+        await P.key("l"); check(await js("__app.ui.layers?.on !== false") != on, "L does nothing now")
+        await P.key("q")
+        await P.sub("Shortcuts"); await P.wait(300)
+        await pg.click('#side-body button.link:text-is("Reset")'); await P.wait(300)
+        check(await js("JSON.stringify(__app.ui.keys)") == "{}", "… and put back")
+        await P.top("Setup"); await P.wait(300)
         await P.top("Setup"); await P.wait(300)
         await P.sub("Sync"); await P.wait(600)
         check(await pg.locator('#side-body button:text-is("Look for clips again")').count() == 0, "Sync: clocks only, no file pickers")

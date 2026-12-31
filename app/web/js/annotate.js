@@ -390,7 +390,7 @@ export class Annotate {
           num_(M.volume_min_range[1], v => { M.volume_min_range[1] = v; }, { min: 0, max: 100, 'aria-label': 'Volume widths to %' }), '%'),
         h('span', {}, 'Averages leave out'), h('select', { 'aria-label': 'Leave out grade', onchange: e => { M.exclude_grade = e.target.value ? +e.target.value : null; } },
           [['3', 'a grade of 3 (poor)'], ['2', 'a grade of 2 or 3'], ['', 'nothing']].map(([k, n]) => h('option', { value: k, selected: String(M.exclude_grade ?? '') === k }, n)))),
-      h('p', { class: 'muted' }, '… for each measure, only where that grade bears on it:', info(this.A.state.kinds.grades.map(g => `${g.letter} ${g.name.toLowerCase()}`).join(', ') + '. A poorly seen outline (G) leaves out widths and body condition, but not length or landmarks.')),
+      h('h4', {}, 'Body Condition Metric Requirements', info('Which grades bear on each measure: a measure leaves out a measurement graded as poor (as set above) only where that grade is ticked for it. ' + this.A.state.kinds.grades.map(g => `${g.letter} ${g.name.toLowerCase()}`).join(', ') + '. A poorly seen outline (G) leaves out widths and body condition, but not length or landmarks.')),
       h('table', { class: 'defs grade-use' }, h('tr', {}, h('th', {}), this.A.state.kinds.grades.map(g => h('th', { title: g.name }, g.letter))),
         Object.entries(this.A.state.kinds.grade_groups).map(([k, n]) => h('tr', {}, h('td', {}, n), this.A.state.kinds.grades.map(g => h('td', {},
           h('input', { type: 'checkbox', 'aria-label': `${g.name} counts for ${n}`, title: g.name, checked: (M.grade_use[k] || []).includes(g.id),

@@ -43,3 +43,28 @@ def test_projection_inverts_the_ray():
         px = cam.project(cam.ray(x, y))
         assert abs(px[0] - x) < 0.05 and abs(px[1] - y) < 0.05
     assert cam.project(np.array([0, 0, -1.0])) is None
+
+
+def test_a_zoomed_stretch_narrows_the_lens(tmp_path, make_video):
+    """A DJI camera zooms in the middle of a clip (its SRT's focal_len): the lens is scaled as much, frame by frame, so a
+    span of pixels on a zoomed frame is that much shorter on the water, and the horizon is where the zoom puts it."""
+    from conftest import T0, write_airdata, write_srt
+    from app.project import Project
+    d = tmp_path / "data"
+    make_video(d / "1B" / "DJI_1.MP4", n=300, fps=30, size=(640, 360), created="2026-08-14T20:42:20.000000Z")
+    write_srt(d / "1B" / "DJI_1.SRT", T0 + 20, seconds=10, zoom=(4.0, 6.0, 48.0))
+    write_airdata(d / "logs" / "Aug-14th-2026-05-42PM-Flight-Airdata.csv")
+    p = Project.create(tmp_path / "proj", "P", d)
+    [f] = p.scan()["flights"]
+    f["platform"] = "dji_mavic3"
+    p.add_flights([f])
+    F = p.flight(p.data["flights"][0]["id"])
+    c = F.rec["clips"][0]
+    assert F.zoom(c, 2.0) == 1.0 and F.zoom(c, 5.0) == 2.0 and F.zoom(c, 7.0) == 1.0
+    assert F.zoomed(c) == [[4.0, 5.97, 2.0]]
+    assert abs(F.camera(c, 5.0).f / F.camera(c, 2.0).f - 2.0) < 1e-9 and F.camera(c).f == F.camera(c, 2.0).f
+    p1, p2 = F.pose(c, 5.0), F.pose(c, 5.0 + 1 / 30)
+    assert p1["zoom"] == 2.0 and abs(p1["cam"]["f"] / F.camera(c, 2.0).f - 2.0) < 1e-9
+    span = lambda t: (lambda q: ((q[0]["east"] - q[1]["east"]) ** 2 + (q[0]["north"] - q[1]["north"]) ** 2) ** 0.5)(
+        F.locate(c, t, [[300, 170], [340, 190]], pose={**p1, "rot": geo.rotation(0, -90, 0).tolist()}))    # looking straight down
+    assert abs(span(5.0) / span(3.9) - 0.5) < 1e-6 and p2["zoom"] == 2.0

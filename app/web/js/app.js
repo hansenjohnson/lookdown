@@ -10,6 +10,7 @@ import { flightTab, reviewTab, syncTab, cameraTab, generalTab, shortcutsTab, abo
 import { Annotate, LAYERS, DEFAULT_LAYERS } from './annotate.js';
 import { Layout, PANES, DEFAULT_UI, geom } from './layout.js';
 import { setCut, clipKey } from './clipexport.js';
+import { translate as translateKey } from './keymap.js';
 import { vesselFeeds } from './vesselview.js';
 import { guideTab } from './guide.js';
 import { statusMenu, readiness, statusTag, liveStatus } from './status.js';
@@ -252,11 +253,41 @@ const PICTURE = [['brightness', 'Brightness', 50, 200, 1, 100, '%'], ['contrast'
   ['hue', 'Hue', -180, 180, 1, 0, '°'], ['gamma', 'Midtones (gamma)', 0.4, 2.5, 0.05, 1, ''], ['sharpen', 'Sharpen', 0, 3, 0.1, 0, '']];
 /** The video's header says when the picture is adjusted (a click goes to Settings › Picture). */
 function pictureShown() { const b = $('#picture-btn'); if (b) b.hidden = !A.viewer?.adjusted; }
+/** Settings › Picture's starting points, the program's own (shown apart from those saved on this computer, so an update can
+ *  change these without touching those). Settings that help find edges at sea; none is right for every light. */
+const PICTURE_PRESETS = [
+  { name: 'Cut glare', picture: { brightness: 90, contrast: 120, saturate: 80, gamma: 0.75 }, tip: 'Darker midtones and a little less color: sun glitter and bright water take less of the picture.' },
+  { name: 'Sharper edges', picture: { contrast: 140, sharpen: 1.2 }, tip: 'More contrast and sharpening: the outline of the body against the water, for landmarks and widths (paused frames).' },
+  { name: 'Into the water', picture: { brightness: 110, contrast: 130, saturate: 160, gamma: 1.3 }, tip: 'Lighter midtones and stronger color: a whale just under the surface stands out from the water around it.' },
+  { name: 'Callosities', picture: { contrast: 170, saturate: 30, sharpen: 0.8 }, tip: 'High contrast with little color: the pale callosities stand out from the dark skin.' },
+  { name: 'Thermal contrast', picture: { contrast: 220, gamma: 0.8 }, tip: 'For the thermal video: a warm body or blow stands out from the sea.' },
+];
+const samePicture = (a, b) => { const k = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]), dft = { brightness: 100, contrast: 100, saturate: 100, hue: 0, gamma: 1, sharpen: 0, invert: false };
+  return [...k].every(x => ((a || {})[x] ?? dft[x]) === ((b || {})[x] ?? dft[x])); };
+
 /** Settings › Picture: brightness, contrast, color and sharpness of the picture on screen, to help see edges. */
 function pictureTab() {
-  const P = A.ui.picture ||= {}, out = {};
+  const P = A.ui.picture ||= {}, out = {}, mine = A.ui.picture_presets ||= [];
   const apply = () => { A.viewer.setPicture(P); A.saveUI(); pictureShown(); };
+  const use = x => { A.ui.picture = structuredClone(x.picture); A.viewer.setPicture(A.ui.picture); A.saveUI(); pictureShown(); A.side(); };
+  const chip = (x, own) => h('span', { class: 'row nowrap', style: 'gap:2px' },
+    h('button', { class: 'chipbtn' + (samePicture(P, x.picture) ? ' on' : ''), title: x.tip || 'Saved on this computer', onclick: () => use(x) }, x.name),
+    own ? h('button', { class: 'link', 'aria-label': `Delete the preset ${x.name}`, title: 'Delete this preset', onclick: () => { if (confirm(`Delete the preset “${x.name}”?`)) { A.ui.picture_presets = mine.filter(y => y !== x); A.saveUI(); A.side(); } } }, '×') : null);
+  const saveAs = () => {
+    const name = (prompt('Name for these settings:', mine.find(x => samePicture(P, x.picture))?.name || '') || '').trim().slice(0, 40);
+    if (!name) return;
+    const old = mine.find(x => x.name.toLowerCase() === name.toLowerCase());
+    if (old && !confirm(`Replace the preset “${old.name}”?`)) return;
+    A.ui.picture_presets = [...mine.filter(x => x !== old), { name, picture: structuredClone(P) }];
+    A.saveUI(); A.side(); toast(`Saved “${name}” on this computer.`);
+  };
   return [h('h2', {}, 'Picture', info('On screen only: measurements always use the original. Saved frames and clips show these adjustments. Midtones and sharpening show on paused frames, not while playing. Kept on this computer.')),
+    h('h4', {}, 'Presets', info('Click one to use it. Yours are kept on this computer, for every project, and through updates. The program’s own are starting points to try: none suits every light, so adjust them and save your own.')),
+    h('div', { class: 'row wrap', style: 'gap:6px' }, PICTURE_PRESETS.map(x => chip(x, false))),
+    mine.length ? h('div', { class: 'row wrap', style: 'gap:6px;margin-top:6px' }, h('span', { class: 'muted' }, 'Yours:'), mine.map(x => chip(x, true))) : null,
+    h('div', { class: 'row', style: 'margin:6px 0 10px' }, h('button', { onclick: saveAs }, 'Save as a preset…'),
+      h('button', { disabled: !A.viewer.adjusted, onclick: () => use({ picture: {} }) }, 'None')),
+    h('h4', {}, 'Adjust'),
     h('table', { class: 'layers picture' }, PICTURE.map(([k, n, lo, hi, step, dft, unit]) => { const v = P[k] ?? dft; out[k] = h('span', { class: 'mono' }, `${v}${unit}`);
       return h('tr', {}, h('td', {}, n), h('td', { style: 'width:60%' }, h('input', { type: 'range', min: lo, max: hi, step, value: v, 'aria-label': n, style: 'width:100%',
         oninput: e => { P[k] = +e.target.value; out[k].textContent = `${P[k]}${unit}`; apply(); }, ondblclick: e => { P[k] = dft; e.target.value = dft; out[k].textContent = `${dft}${unit}`; apply(); } })), h('td', {}, out[k])); })),
@@ -630,10 +661,13 @@ function readout() {
   const where = !A.cursor ? '–' : !v.pose ? '–' : !v.pose.position ? 'No log here' : spot ? fmt.pos(spot.lat, spot.lon) : 'Too near the horizon';
   el.replaceChildren(cell(`UTC${S.sigma_s ? ` ± ${S.sigma_s.toFixed(1)} s` : ''}`, clock(utc)), cell(`Local (${zone(A.flight.local_h)})`, clock(utc, A.flight.local_h)), cell('In clip', `${v.t.toFixed(3)} s`), cell('Frame', v.frame == null ? '–' : String(v.frame)),
     cell('Camera height', fmt.alt(g('height'))), cell('Heading (true)', num(g('heading'), 1, '°')), cell('Pitch', num(g('pitch'), 1, '°')),
-    cell('Scale', v.pose?.cm_per_px ? v.pose.cm_per_px.toFixed(2) + ' cm/px' : '–'), cell('Position under pointer', where, true));
+    cell('Scale', v.pose?.cm_per_px ? v.pose.cm_per_px.toFixed(2) + ' cm/px' : '–'),
+    v.pose?.zoom && Math.abs(v.pose.zoom - 1) > 0.01 ? cell('Zoom', `${num(v.pose.zoom, 2)}×`) : null, cell('Position under pointer', where, true));
 }
-document.addEventListener('keydown', e => {
-  if (!A.viewer?.clip || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
+document.addEventListener('keydown', ev => {
+  if (!A.viewer?.clip || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && ev.target.type !== 'checkbox') return;
+  const e = translateKey(A, ev);              // this computer's own shortcuts (Settings › Shortcuts), as the program's keys
+  if (!e) { ev.preventDefault(); return; }
   if (clipKey(A, e) || A.ann.key(e)) { e.preventDefault(); return; }
   const mod = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (mod && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return jump(e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 30 : 10); }

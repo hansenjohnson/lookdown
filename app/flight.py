@@ -29,6 +29,14 @@ def parsed(kind: str, name: str, path: Path) -> dict:
     return _parsed[key][1]
 
 
+def local_h_of(rec: dict) -> float:
+    """A flight record's local time zone (see Flight.local_h): its own, its position's (position_tz), or its camera's."""
+    v = rec.get("local_tz_h")
+    if v is None:
+        v = (rec.get("position_tz") or {}).get("offset_h")
+    return float(rec["tz_h"] if v is None else v)
+
+
 def interp_angle(q, t, deg):
     return np.degrees(np.interp(q, t, np.unwrap(np.radians(deg)))) % 360
 
@@ -79,14 +87,24 @@ class Flight:
         got = self._load("vessel")
         self.vessel = vessel.Track(got, self.rec.get("vessel_offset_s") or 0.0) if got else None     # the survey vessel's track, on UTC
         self.srt = {}
+        self.focal = {}            # clip or thermal video id: (media times, 35 mm equivalent focal lengths), from its SRT
         for c in rec["clips"]:
             if c.get("srt"):
                 try:
                     self.srt[c["id"]] = parsed("srt", "dji_srt", self.path(c["srt"]))
+                    self.focal[c["id"]] = (self.srt[c["id"]]["media_t"], self.srt[c["id"]]["focal"])
                 except (OSError, importers.ImportProblem) as e:
                     self.problems.append(str(e))
+            t = c.get("thermal") or {}
+            if t.get("srt") and t.get("id"):
+                try:
+                    s = parsed("srt", "dji_srt", self.path(t["srt"]))
+                    self.focal[t["id"]] = (s["media_t"], s["focal"])
+                except (OSError, importers.ImportProblem):
+                    pass
         self._clocks()
         self._heights()
+        self.position_tz = self._position_tz()
 
     def _load(self, kind):
         r = self.rec.get(kind)
@@ -99,12 +117,27 @@ class Flight:
             return None
 
     # ------------------------------------------------------------ clocks
+    def _position_tz(self) -> dict | None:
+        """{zone, offset_h} where and when the flight log starts (its first position), or None without a log."""
+        L = self.log
+        if not L:
+            return None
+        ok = np.flatnonzero(np.isfinite(L["lat"]) & np.isfinite(L["lon"]) & ((L["lat"] != 0) | (L["lon"] != 0)))
+        if not len(ok):
+            return None
+        from . import timezones
+        i = ok[0]
+        try:
+            return timezones.local_at(float(L["lat"][i]), float(L["lon"][i]), float(L["t"][i]))
+        except (OSError, ValueError):
+            return None
+
     @property
     def local_h(self) -> float:
-        """The local time zone shown (where the survey was): its own setting, else the zone the camera's clock was set to.
-        Only for showing times; the camera's zone (tz_h) is what turns its clock into UTC."""
-        v = self.rec.get("local_tz_h")
-        return float(self.rec["tz_h"] if v is None else v)
+        """The local time zone shown (where the survey was): its own setting, else the zone where the flight log says the
+        flight was (on its date, with daylight saving), else the zone the camera's clock was set to. Only for showing
+        times; the camera's zone (tz_h) is what turns its clock into UTC."""
+        return local_h_of({**self.rec, "position_tz": self.position_tz})
 
     def camera_start(self, clip: dict) -> tuple[float | None, str | None]:
         """Media time 0 by the camera's clock, taken as UTC with the flight's time zone."""
@@ -271,15 +304,47 @@ class Flight:
         p.pop("used_width_by_fps", None)
         return p
 
-    def camera(self, clip: dict, aligned: bool = True) -> geo.Camera:
-        """A clip's camera. A thermal video's has the RGB–thermal alignment's scale on its focal length (aligned=False: the
-        lens as published)."""
+    def camera(self, clip: dict, media_s: float | None = None, aligned: bool = True) -> geo.Camera:
+        """A clip's camera, at media time media_s if given: zoomed as its SRT says then (zoom). A thermal video's has the
+        RGB–thermal alignment's scale on its focal length (aligned=False: the lens as published)."""
         p = self.lens(clip)
         cam = geo.Camera.from_lens(clip["media"]["width"], clip["media"]["height"], p["focal_mm"], p["sensor_width_mm"],
                                    p["used_width"], p.get("dist", ()))
+        if media_s is not None:
+            cam.f *= self.zoom(clip, media_s)
         if aligned and clip.get("sensor") == "thermal":
             cam.f *= self.alignment()[1]
         return cam
+
+    def zoom(self, clip: dict, media_s: float) -> float:
+        """How far the camera was zoomed in at media time media_s: its SRT's 35 mm equivalent focal length then, over the lens's
+        own (focal_eq in the platform: 24 mm for the Mavic 3's and 3TA's wide cameras). 1 without either. A DJI camera zooms
+        digitally, or switches to its telephoto camera, in the middle of a clip; the field of view narrows with it."""
+        base = self.lens(clip).get("focal_eq")
+        got = self.focal.get(clip["id"])
+        if not base or got is None:
+            return 1.0
+        t, f = got
+        i = int(np.searchsorted(t, media_s + 1e-4, side="right")) - 1
+        v = f[max(0, min(i, len(f) - 1))]
+        return 1.0 if not np.isfinite(v) or v <= 0 else float(v) / float(base)
+
+    def zoomed(self, clip: dict) -> list:
+        """The stretches of a clip filmed zoomed in: [[from, to, zoom]] in media seconds (a zoom held, to within 5%)."""
+        base, got = self.lens(clip).get("focal_eq"), self.focal.get(clip["id"])
+        if not base or got is None:
+            return []
+        t, f = got
+        z = np.where(np.isfinite(f) & (f > 0), f / float(base), 1.0)
+        out = []
+        for i in range(len(z)):
+            if abs(z[i] - 1) <= 0.01:
+                continue
+            if out and out[-1][3] == i - 1 and abs(z[i] / out[-1][2] - 1) <= 0.05:
+                out[-1][1], out[-1][3] = float(t[i]), i
+            else:
+                out.append([float(t[i]), float(t[i]), float(z[i]), i])
+        return [[round(a, 2), round(b, 2), round(zz, 2)] for a, b, zz, _ in out if b > a]
 
     def alignment(self) -> tuple[np.ndarray, float]:
         """The thermal camera against the wide one (Setup › Camera, align.py): the rotation from its frame to the wide
@@ -294,11 +359,11 @@ class Flight:
             return self.clip(clip.get("view_of"))
         return self.clip(clip["thermal"]["id"]) if clip.get("thermal") else None
 
-    def cross(self, src: dict, pts: list, dst: dict) -> list:
+    def cross(self, src: dict, pts: list, dst: dict, media_s: float | None = None) -> list:
         """Pixels of video `src` where video `dst`, filmed with it, sees the same directions (None where it can't: behind it).
         The two cameras are centimeters apart, so from the drone's height a direction is enough, and no position is needed."""
         A, _ = self.alignment()
-        cs, cd = self.camera(src), self.camera(dst)
+        cs, cd = self.camera(src, media_s), self.camera(dst, media_s)
         out = []
         for x, y in pts:
             d = cs.ray(x, y)
@@ -335,14 +400,14 @@ class Flight:
             pitch, roll = pitch + dp, roll + dr
         lat, lon = float(np.interp(q, L["t"], L["lat"])), float(np.interp(q, L["t"], L["lon"]))
         h = float(self.height_at(q))
-        cam, rot = self.camera(clip), geo.rotation(heading, pitch, roll)
+        cam, rot = self.camera(clip, media_s), geo.rotation(heading, pitch, roll)
         if clip.get("sensor") == "thermal" and self.rec.get("thermal_align"):
             rot = rot @ self.alignment()[0]            # the thermal camera, turned against the wide one
         n, e = geo.meters_per_degree(lat)
         saz, sel = geo.sun_position(out["utc"], lat, lon)
         fp = [geo.to_surface(cam.ray(x, y), rot, h) for x, y in
               ((0, 0), (cam.width, 0), (cam.width, cam.height), (0, cam.height))]
-        out.update(position=True, lat=lat, lon=lon, height=h, heading=heading, pitch=pitch, roll=roll,
+        out.update(position=True, lat=lat, lon=lon, height=h, heading=heading, pitch=pitch, roll=roll, zoom=round(self.zoom(clip, media_s), 3),
                    rot=rot.tolist(), cam={"w": cam.width, "h": cam.height, "f": cam.f, "cx": cam.cx, "cy": cam.cy, "dist": list(cam.dist)},
                    m_per_deg=[n, e], sun=[saz, sel],
                    footprint=[geo.offset(lat, lon, *p) for p in fp] if all(fp) else None,
@@ -353,7 +418,7 @@ class Flight:
         p = pose or self.pose(clip, media_s)
         if not p["position"]:
             return [None] * len(points)
-        cam, rot, got = self.camera(clip), np.array(p["rot"]), []
+        cam, rot, got = self.camera(clip, media_s), np.array(p["rot"]), []
         for x, y in points:
             en = geo.to_surface(cam.ray(x, y), rot, p["height"])
             if en is None:
@@ -369,7 +434,8 @@ class Flight:
         out = {"id": self.rec["id"], "sync": self.sync, "log_match": self.log_match, "lidar_match": self.lidar_match,
                "motion": self.rec.get("motion"), "heading_check": self.heading_check(),
                "height": {"source": self.height_source, "launch_m": self.launch_m, "launch_assumed": self.launch_assumed}, "heading": {"correction_deg": round(corr, 2), "reference": ref},
-               "problems": list(dict.fromkeys(self.problems))}
+               "problems": list(dict.fromkeys(self.problems)),
+               "zoomed": {c["id"]: z for c in self.all_clips() if (z := self.zoomed(c))}}
         if self.laser:
             out["height"].update({k: self.laser[k] for k in ("median", "sd", "used", "readings", "rejected")})
         if self.vessel:

@@ -64,7 +64,7 @@ def compute(F, m: dict, poses: dict) -> dict:
     # the same shape on the other video filmed with it (thermal, or RGB), translated through the two cameras: for showing
     other = F.sibling(clip)
     if other:
-        moved = F.cross(clip, pts, other)
+        moved = F.cross(clip, pts, other, m["media_s"])
         W2, H2 = other["media"]["width"], other["media"]["height"]
         if all(moved):
             inside = any(0 <= q[0] <= W2 and 0 <= q[1] <= H2 for q in moved)

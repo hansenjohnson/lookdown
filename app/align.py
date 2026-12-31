@@ -36,9 +36,10 @@ def _scaled(cam, s):
 
 def _residuals(params, wide_cam, thermal_cam, pairs):
     yaw, pitch, roll, s = params
-    A, tc, out = matrix(yaw, pitch, roll), _scaled(thermal_cam, s), []
-    for q in pairs:
-        got = wide_cam.project(A @ tc.ray(*q["thermal"]))
+    A, out = matrix(yaw, pitch, roll), []
+    for q in pairs:            # a pair may bring its own cameras (zoomed as at its moment)
+        tc = _scaled(q.get("tc") or thermal_cam, s)
+        got = (q.get("wc") or wide_cam).project(A @ tc.ray(*q["thermal"]))
         out += [1e4, 1e4] if got is None else [got[0] - q["wide"][0], got[1] - q["wide"][1]]
     return np.array(out)
 

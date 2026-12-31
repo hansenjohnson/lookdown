@@ -70,6 +70,9 @@ app/
                  (also over a team's copied annotations), and CSV
   flightlist.py  the survey's flight list (Setup › Flight › Metadata): an .xlsx read with zipfile and XML (shared strings, date
                  styles) or a CSV, its columns recognized by heading, and a flight's row found by log name or date and flight number
+  timezones.py   the time zone at a place (data/timezones.bin, a 0.05° grid made by tools/build_timezones.py from
+                 timezone-boundary-builder's boundaries, ODbL 1.0, © OpenStreetMap contributors; offshore water takes the
+                 nearest coast's zone within 300 km) and its offset on a date (zoneinfo, with the tzdata package on Windows)
   align.py       RGB–thermal alignment: the thermal camera's rotation against the wide one (and a scale on its focal length),
                  fitted to pairs of clicks; flight.py's camera(), pose() and cross() (a markup on the other video) use it
   horizon.py     Fit to horizon: a pitch and roll correction (and a field of view hint) from points marked on the real horizon,
@@ -88,7 +91,8 @@ app/
                  and Shortcuts, Export, About), project (the Project tab, the projects list, Find flights), clipexport (saving a frame, marking and saving a clip; each saved through a markup, which records it),
                  vesselview (the vessel's timeline feeds and lane of fixes), guide (Settings › Guide and About's changelog, from Markdown),
                  status (a flight's status menu), projectmetrics (Project › Summary), team (Project › Team; an analyst's flights),
-                 markup (Annotate › Markup in three steps, and Project › Summary's markup),
+                 markup (Annotate › Markup in three steps, and Project › Summary's markup), keymap (this computer's own
+                 shortcuts: a key pressed is translated to the program's before any handler sees it),
                  dialogs, util (helpers, geometry)
   web/icon.svg   the icon drawn for small sizes (the browser tab, the name card); web/img/ the full drawing (icon.svg) and the
                  icon files the shortcut uses: app.icns (Mac), app.ico (Windows, 16 to 256 px), app.png (1024 px)
