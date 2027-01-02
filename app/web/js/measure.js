@@ -618,6 +618,7 @@ export class Measures {
       onchange: e => busy(e.target, () => this.edit(m.id, { note: e.target.value })) });
     if (m.kind === 'calibration') return h('div', { class: 'box on' }, head, kv([['Length', m.length_m == null ? (m.has_position ? '–' : 'no camera position') : fmt.dist(m.length_m)],
       m.known_m != null ? ['Known', `${fmt.dist(m.known_m)}: ${m.error_pct > 0 ? '+' : ''}${num(m.error_pct, 2)}%`] : ['Known', 'not set (Settings › Annotations)'],
+      m.kind === 'calibration' && m.above_water_m ? ['Measured at', `${fmt.dist(m.above_water_m)} above the water`] : null,
       ['Camera', m.camera?.altitude_m != null ? `${fmt.alt(m.camera.altitude_m)} up, pitch ${num(m.camera.pitch_deg, 1)}°` : '–']]), note);
     const orient = h('div', { class: 'field' }, h('span', {}, 'Orientation'), h('select', { 'aria-label': 'Orientation of this measurement',
       onchange: e => busy(e.target, async () => { this.orient = e.target.value; const got = await this.edit(m.id, { orientation: e.target.value });

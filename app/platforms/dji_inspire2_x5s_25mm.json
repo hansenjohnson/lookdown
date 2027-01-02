@@ -31,7 +31,7 @@
       ]
     ]
   },
-  "camera_note": "The X5S reads the whole width of its sensor for video at up to 30 fps, and only the central 3840 of its 5280 columns (72.7%) at 48-60 fps, so the share of width used is chosen for each clip by its frame rate. Checked against calibration rods: 1.22-1.23 m measured for 1.24 m at 42 m (1920x1080, 59.94 fps, 2026-07-04), and about 3.9 ft for 4.1 ft (3840x2160, 29.97 fps, 2025-07-09). Lens distortion not calibrated.",
+  "camera_note": "The X5S reads the whole width of its sensor for video at up to 30 fps, and only the central 3840 of its 5280 columns (72.7%) at 48-60 fps, so the share of width used is chosen for each clip by its frame rate. Checked against calibration rods: 1.22-1.23 m measured for 1.24 m at 42 m (1920x1080, 59.94 fps, 2026-07-04), and within +0.1% to +1.8% of 1.24 m on 2025-08-05 and 2025-08-12 (1920x1080, 59.94 fps, lidar heights corrected by the drone's pitch and roll; corrected by the lidar box's own tilt reading they came out 6-10% short). Lens distortion not calibrated.",
   "heading_ref": "true",
   "heading_note": "AirData's gimbal heading for this drone is already true. Checked on 2026-07-04: on 64 straight, steady legs it ran a median 1.4\u00b0 from the GPS track, where a magnetic heading would run 17\u00b0 off."
 }

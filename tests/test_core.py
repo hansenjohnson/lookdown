@@ -58,10 +58,11 @@ def test_a_still_drone_gives_no_match():
     assert timesync.match_srt_to_log([(T0 + t, LAT + rng.normal(0, 1e-6, len(t)), LON * one, 10 + rng.normal(0, .05, len(t)))], log) is None
 
 
-def test_lidar_matches_log(tmp_path):
+@pytest.mark.parametrize("late", [2.0, 60.0])       # a flight log's clock can be a minute off GPS time
+def test_lidar_matches_log(tmp_path, late):
     log = importers.read("log", "airdata", write_airdata(tmp_path / "a.csv"))
-    z = importers.read("lidar", "lidar_box", write_lidar(tmp_path / "L.csv", late=2.0))
-    assert timesync.match_lidar_to_log(z, log)["utc_minus_log_s"] == pytest.approx(2.0, abs=0.12)
+    z = importers.read("lidar", "lidar_box", write_lidar(tmp_path / "L.csv", late=late))
+    assert timesync.match_lidar_to_log(z, log)["utc_minus_log_s"] == pytest.approx(late, abs=0.12)
 
 
 @pytest.mark.parametrize("text,tz,zone", [("5:41:36 PM", -3, -3), ("5:41:36", -3, -3), ("17:41:36", -3, -3), ("20:41:36", -3, 0), ("8:41:36 pm", -3, 0), ("17:41:36", -4, -3)])
@@ -367,3 +368,106 @@ def test_playback_copies_keep_the_originals_color(tmp_path, make_video):
     with av.open(str(new)) as c:
         f = next(c.decode(video=0))
         assert (int(f.color_range), int(f.colorspace), int(f.color_primaries), int(f.color_trc)) == (1, 1, 1, 1)
+
+
+def test_videos_are_sent_in_pieces(tmp_path):
+    """A video is sent as the ranges the browser asks for, at most PIECE bytes each, so a clip over 2 GB plays on Windows
+    (which can't send more than 2 GB at once); the start, the middle, the end, a suffix, past the end, and no range."""
+    import asyncio
+    from aiohttp import web as W
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.server import PIECE, send_pieces
+    big = tmp_path / "big.mp4"
+    with open(big, "wb") as fh:                          # 4.2 GB, sparse: no room taken
+        fh.seek(4_200_000_000 - 4)
+        fh.write(b"tail")
+    size = big.stat().st_size
+
+    async def run(f, *a):
+        return await asyncio.get_running_loop().run_in_executor(None, f, *a)
+
+    async def go():
+        async def v(req):
+            return await send_pieces(req, big, "video/mp4", run)
+        app = W.Application()
+        app.router.add_get("/v", v)
+        async with TestClient(TestServer(app)) as c:
+            r = await c.get("/v", headers={"Range": "bytes=0-"})
+            assert r.status == 206 and r.headers["Content-Range"] == f"bytes 0-{PIECE - 1}/{size}" and len(await r.read()) == PIECE
+            r = await c.get("/v", headers={"Range": "bytes=3000000000-3000000099"})
+            assert r.status == 206 and r.headers["Content-Range"] == f"bytes 3000000000-3000000099/{size}" and len(await r.read()) == 100
+            r = await c.get("/v", headers={"Range": f"bytes={size - 10}-"})
+            assert (await r.read()).endswith(b"tail") and r.headers["Content-Range"] == f"bytes {size - 10}-{size - 1}/{size}"
+            r = await c.get("/v", headers={"Range": "bytes=-4"})
+            assert await r.read() == b"tail"
+            assert (await c.get("/v", headers={"Range": f"bytes={size}-"})).status == 416
+            small = tmp_path / "small.mp4"
+            small.write_bytes(b"x" * 1000)
+            async def s_(req):
+                return await send_pieces(req, small, "video/mp4", run)
+            app2 = W.Application()
+            app2.router.add_get("/s", s_)
+        async with TestClient(TestServer(app2)) as c2:
+            r = await c2.get("/s")
+            assert r.status == 200 and len(await r.read()) == 1000 and r.headers["Accept-Ranges"] == "bytes"
+    asyncio.run(go())
+
+
+def _flight_and_box(wander_m=0.0, late=0.0, seed=0):
+    """A 600 s log (10 Hz) and a lidar box's 1 Hz track of the same flight, its GPS `late` seconds behind the log's clock
+    and wandering slowly by about `wander_m`."""
+    t = np.arange(0, 600, 0.1)
+    la, lo, h, *_ = fly(t)
+    log = {"t": T0 + t, "lat": la, "lon": lo, "height": h}
+    s = np.arange(-20, 620, 1.0)
+    bla, blo, *_ = fly(np.clip(s - late, 0, 599.9))
+    drift = wander_m * np.column_stack([np.sin(s / 97 + seed), np.cos(s / 131 + seed)])     # slow wander, in metres
+    box = {"t": T0 + s, "lat": bla + drift[:, 0] / 111_000, "lon": blo + drift[:, 1] / 75_000}
+    return log, box
+
+
+def test_lidar_with_wandering_gps_matches_roughly():
+    """The box's GPS wandering 20-40 m still gives its time (all the heights need), counted as good to about 2 s."""
+    log, box = _flight_and_box(wander_m=20, late=1.0, seed=1)
+    got = timesync.match_lidar_to_log(box, log)
+    assert got and abs(got["utc_minus_log_s"] - 1.0) < 1 and 15 < got["position_error_m"] <= 40 and got["sigma_s"] == 2.0
+    log2, box2 = _flight_and_box(late=1.0)
+    good = timesync.match_lidar_to_log(box2, log2)
+    assert good["sigma_s"] == timesync.LIDAR_SIGMA and good["position_error_m"] < 15
+    r = timesync.resolve([], None, got)
+    assert r["log"]["sigma_s"] == 2.0 and "about 2 s" in r["log"]["how"]
+
+
+def test_lidar_isnt_matched_on_a_sliver_of_overlap():
+    """A time that overlaps only the drone sitting on the deck fits well and means nothing: each time tried must cover at
+    least half as much of the flight as the best-covering one. Here the box's flight part is nothing like the log's
+    (no true match), and its file ends with the log's, so far-off times overlap only deck time."""
+    t = np.arange(0, 300, 0.1)
+    deck = (t < 120) | (t > 180)
+    la, lo, h, *_ = fly(t)
+    log = {"t": T0 + t, "lat": np.where(deck, LAT, la), "lon": np.where(deck, LON, lo), "height": np.where(deck, 0, h)}
+    s = np.arange(0, 300, 1.0)
+    away = (s >= 120) & (s <= 180)
+    box = {"t": T0 + s, "lat": np.where(away, LAT + 3e-3 * np.sin(s / 7), LAT), "lon": np.where(away, LON + 3e-3 * np.cos(s / 11), LON)}
+    assert timesync.match_lidar_to_log(box, log) is None
+
+
+def test_lidar_tilt_from_the_aircraft_or_the_box():
+    """A box fixed to the drone reads a slant range; the drone's own pitch and roll turn it into a height. The box's own
+    tilt reading, shaken by the motors (20-45 degrees with the drone near level), pulls the heights down; it's still
+    there to choose (as CollatriX uses it), and used when the log has no attitude for the drone."""
+    from app.flight import lidar_heights
+    t = np.arange(0, 300, 0.1)
+    log = {"t": T0 + t, "height": np.full_like(t, 38.0), "aircraft_pitch": np.full_like(t, 5.0), "aircraft_roll": np.full_like(t, 3.0)}
+    s = np.arange(5, 295, 1.0)
+    rng = np.random.default_rng(2)
+    true_h = 38.0 + 2.5                                          # launch 2.5 m above the water
+    slant = true_h / (np.cos(np.radians(5)) * np.cos(np.radians(3)))
+    box = {"t": T0 + s, "range_m": np.full_like(s, slant) + rng.normal(0, 0.1, len(s)), "tilt": rng.uniform(10, 42, len(s)),
+           "valid": np.ones(len(s), bool)}
+    got = lidar_heights(log, box, 0.0)
+    assert got["tilt"] == "aircraft" and got["median"] == pytest.approx(2.5, abs=0.05) and got["tilt_median_deg"] == pytest.approx(5.8, abs=0.2)
+    shaken = lidar_heights(log, box, 0.0, "box")
+    assert shaken["tilt"] == "box" and shaken["median"] < 0            # cos(10-42 degrees) takes metres off every reading
+    bare = lidar_heights({k: v for k, v in log.items() if not k.startswith("aircraft")}, box, 0.0)
+    assert bare["tilt"] == "box"

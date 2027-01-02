@@ -23,7 +23,7 @@ The window has four **panes**:
 - **Tools** (right). The tabs: **Project**, **Setup**, **Annotate**, **Metrics**, **Export** and **Settings**. Some have tabs of their own underneath, such as **Setup › Sync**, which stay at the top of the pane as it scrolls.
 - **Map**. The drone's track, the camera's view on the water, the annotations and the vessel. **3D** shows the flight in three dimensions.
 
-The bar at the top shows the project and the flight open; click the flight's name to choose another (in **Project › Current**). Beside it, a tag says whether the flight's setup has been reviewed (**✓ Ready to analyze**, **Not reviewed**, or **! Setup changed** since the review; click it for Setup › Review), then the flight's status (see [Flight status: Mark complete](#flight-status-mark-complete)). The card at the top right with Lookdown's name and version opens **Settings › About**.
+The bar at the top shows the project and the flight open, in a menu of the project's flights to open another (**Project › Current** lists them too, with their status). Beside it, a tag says whether the flight's setup has been reviewed (**✓ Ready to analyze**, **Not reviewed**, or **! Setup changed** since the review; click it for Setup › Review), then the flight's status (see [Flight status: Mark complete](#flight-status-mark-complete)). The card at the top right with Lookdown's name and version opens **Settings › About**.
 
 Each pane has buttons in its header: minimize (–), maximize (□), and open it in its own window (⧉), for example to put the map on a second screen.
 
@@ -79,7 +79,7 @@ One clock mark per flight is enough: the camera's own clock carries it to the ot
 
 **Project › Team** shares the project with a team, or joins one (see [Working as a team](#working-as-a-team)). Working alone, it isn't needed.
 
-**Project › Saved** lists every project on this computer, newest first, with **Open**. It also has **Show projects folder** and **Open from another folder…** (for a project kept somewhere else, such as one copied from another computer).
+**Project › Saved** lists every project on this computer, newest first, with **Open** and **Delete**. Delete moves a project's folder, with its annotations, to the Trash (the Recycle Bin on Windows), where it can be got back; a project opened from another folder is only taken off the list (**Remove**), its folder left as it is. The project open can't be deleted. It also has **Refresh** (to look again, such as after copying a project into the projects folder), **Show projects folder** and **Open from another folder…** (for a project kept somewhere else, such as one copied from another computer).
 
 **Project › Summary** puts the whole project together: every flight's metrics, each identified individual, and every flight's markup (see [Project › Summary](#project-summary)).
 
@@ -92,11 +92,11 @@ Lookdown opens the last project used when it starts.
 - a **flight log** (AirData CSV);
 - a **lidar log**, if there is one;
 - the **survey vessel's track** (see [The survey vessel](#the-survey-vessel));
-- the **local time zone** the camera's clock was set to.
+- the **time zone of the camera's clock**: guessed as local time where the log's drone took off, on that date (with daylight saving). A camera with SRTs gives its own (the SRT's clock beside the video's UTC time).
 
 The flights are listed by day, to tick and check before adding:
 
-- The name, platform (drone and camera), logs and time zone of each can be changed in the list.
+- The name, platform (drone and camera) and logs of each can be changed in the list. The camera's clock zone is shown; change it after adding, in Setup › Flight metadata and files.
 - A doubtful match is marked **Check**. Hover over it to see why, such as two logs overlapping the same videos.
 - **Tick all** and **Tick none**, each day's own tick box, Shift-click for a range, and the filter help with long lists.
 - **Ignore ticked** leaves those folders out for good, such as another drone's videos. **Show ignored** brings them back.
@@ -165,6 +165,7 @@ Setup › Flight says what the flight is and which files it uses. (When those fi
 - **Files**: every file the flight uses.
   - **Videos**: each clip's file, its size, frame rate and length, and its thermal video if it has one. Click its name to show it. **×** takes a clip out of the flight, such as a video from another day (the video file isn't touched). **Look for clips again** reads the flight's folder again: it adds back videos that are in no flight, and reads changed ones again.
   - **Logs**: the **flight log**, **lidar log** and **vessel track**, if the match was wrong. Logs that overlap the flight's clips are listed first. **Match again** suggests the logs and time zone again, for the clips as they are now; **Use these** applies the suggestion.
+  - **Camera's clock**: the time zone the drone's clock (and its SRT) was set to, with where that came from (local time where the drone took off, the SRT, chosen by hand, or the log the picture's movement follows). If it's wrong, choose the right one: the logs are matched again in that zone, and the flight takes the log, lidar log and vessel track that fit (the clips move by whole hours, and any GPS clock reading is read again in the new zone).
 - **Remove flight** takes it out of the project, with its clock marks and settings. Its files aren't touched.
 
 **The flight list.** Many surveys keep a spreadsheet with a row per flight (date, flight number, drone, pilot, observer…). **Choose…** under Metadata picks it, once for the whole project: an Excel workbook (`.xlsx`, its first sheet) or a CSV, in the data folder or anywhere. Its columns are recognized by their headings (such as *Date*, *Flight No*, *UAS* or *Drone*, *PIC* or *Pilot*, *VO*, *Sample Type* or *Purpose*, *Cruise*, *Area*, *Flight Record File*). Each flight finds its row by its log file's name (a column such as *Flight Record File*), or else by its date and flight number (such as *1P* at the end of the flight's name). **Row** shows which row was found, and can choose another, or none. Other columns of the row are shown under **Other columns**. A flight list in the data folder is offered first.
@@ -201,12 +202,12 @@ The camera's own clock carries the mark to the flight's other clips, so one mark
 
 **Survey vessel.** The vessel's track and its clock check: see [The survey vessel](#the-survey-vessel).
 
-**Time zones.** Two zones, kept apart:
+**Time zones.** Sync shows two zones:
 
-- **Local time**: the time where the survey was. It is shown beside UTC everywhere (the details under the video, the timeline, tables, exports and subtitles). Changing it changes nothing else. By default it is the time zone where the flight log says the flight was, on its date, with daylight saving (from the world's time zone boundaries; over open water, the nearest coast's within about 300 km). Without a log, it is the camera's clock's. When the two differ, a note under the time zones says so: that's fine if the clips match the log (a drone often keeps the zone it was last set to).
-- **Camera's clock**: the zone the drone's clock (and so its SRT) was set to, even if it was set wrongly. It is what turns the camera's clock into UTC, so changing it moves every clip by whole hours. Finding flights suggests it from the log.
+- **Camera's clock**: the zone the drone's clock (and so its SRT) was set to, even if it was set wrongly, such as a drone still on Eastern time on a survey in the Atlantic zone. It is what turns the camera's clock into UTC. Finding flights guesses it (local time where the drone took off); change it in Setup › Flight metadata and files, which matches the logs again in the zone chosen.
+- **Local time shown**: the time where the survey was, beside UTC everywhere (the details under the video, the timeline, tables, exports and subtitles). It is the time zone where the flight log says the flight was, on its date, with daylight saving (from the world's time zone boundaries; over open water, the nearest coast's within about 300 km). Without a log, it is the camera's clock's.
 
-A drone often keeps the zone it was last set to, such as Eastern time on a survey in the Atlantic zone. Then leave the camera's clock as it is (the clips match the log) and set **Local time** to the survey's zone (UTC−3).
+If **Match** can't time the log by the picture's movement, it tries the next best logs and time zones on the same clips. If the picture follows one of them, the flight takes it, with a note (Check) saying which log it left; if none fits, the result says so.
 
 **How each clock gets to UTC:**
 
@@ -224,9 +225,9 @@ A drone often keeps the zone it was last set to, such as Eastern time on a surve
 
 **Setup › Camera** holds what turns pixels into meters:
 
-- **Camera height above the water**: the **Launch height** (the drone's height above the water at takeoff, in feet or meters: *6 ft*, *1.8 m*) and the **Method** (*Automatic*, *Barometer corrected by lidar*, or *Barometer plus launch height*). Below them, the program says what it is using and how many good lidar readings there were.
+- **Camera height above the water**: the **Launch height** (the drone's height above the water at takeoff, in feet or meters: *6 ft*, *1.8 m*) and the **Method** (*Automatic*, *Barometer corrected by lidar*, or *Barometer plus launch height*). With a lidar log, **Lidar tilt** chooses whose tilt turns the laser's slant range into a height: **the drone's pitch and roll** from its log (the default), or **the lidar box's own tilt reading** (as CollatriX uses it). Below them, the program says what it is using, how many good lidar readings there were, and the median tilt.
 
-- **Lens and sensor**: focal length, sensor width, the share of the sensor's width the video uses, and lens distortion. These come from the platform, and can be changed for one flight (**Restore the platform's values** undoes it). The horizontal field of view and the picture's width at 30 m are shown.
+- **Lens and sensor**: focal length, sensor width, the share of the sensor's width the video uses, and lens distortion. These come from the platform, and can be changed for one flight (**Restore the platform's values** undoes it). The horizontal field of view, the picture's width at 30 m, and the ground sampling distance there (how much of the water one pixel covers, looking straight down) are shown.
 - **Share of width used.** Some cameras use less of the sensor at high frame rates. The Inspire 2's X5S uses all of it up to 30 fps and the central 72.7% at 48–60 fps. Lookdown chooses by each clip's frame rate unless you set it.
 - **Heading**: whether the log's heading is magnetic or true, and any extra correction. Magnetic headings get the World Magnetic Model's declination for the place and date.
 - **Heading check.** On straight, steady legs, the log's heading is compared with the GPS track. The check says whether the heading looks magnetic or true, and warns when that differs from how it is treated.
@@ -456,7 +457,7 @@ A measurement is **complete** once it has a midline and every grade. The tab sho
 
 Under **Calibration**, at the bottom of **Setup › Camera**, measure objects of known length, which show how far off the flight's scale is.
 
-**Objects and known lengths**, first, sets each object's name and known length for the whole project, and adds or takes out objects (one that has been measured can't be taken out). This is the only place they are set. Then, below it:
+**Objects and known lengths**, first, sets each object's name, known length and height above the water (**m up**) for the whole project, and adds or takes out objects (one that has been measured can't be taken out). An object floating on the water is 0 m up. One on a deck or a cabin roof is measured at that height instead of on the water, so it calibrates too: make one object for each height, such as each vessel's deck. This is the only place they are set. Then, below it:
 
 1. Choose the object: a calibration rod (1.24 m), a vessel's beam, an object on deck, or one you added.
 2. Press **Measure it** (**C**) and click its two ends.
@@ -716,7 +717,7 @@ The **log file** records what was done and any errors, to find the cause of a pr
 ## What to know about the numbers
 
 - **Heading.** The Mavic 3's gimbal heading in AirData is magnetic, so Lookdown adds the World Magnetic Model's declination for the place and date. The Inspire 2's is already true. Setup › Camera checks this on every flight.
-- **Height.** Barometer height is measured from the launch point, so the launch height matters. With a lidar log, the good laser readings correct the barometer. The lidar writes exactly 130 or 150 m when it gets no echo, and those readings are dropped.
+- **Height.** Barometer height is measured from the launch point, so the launch height matters. With a lidar log, the good laser readings correct the barometer. The lidar writes exactly 130 or 150 m when it gets no echo, and those readings are dropped. A box fixed to the drone reads a slant range when the drone tilts, so each reading is multiplied by the cosine of the tilt: by default the drone's own (cos pitch × cos roll, from AirData's aircraft pitch and roll). The box's own tilt reading comes from its accelerometer alone, which the motors can shake in flight (on the 2025 boxes, 20–45° with the drone near level), pulling every height down by several percent; it can still be chosen in Setup › Flight, and is used when a log has no aircraft pitch and roll.
 - **Scale** comes from the lens and sensor specifications, and the share of the sensor's width the video uses. The Inspire 2's scale was checked against calibration rods (within 2% at 59.94 fps, about 5% short at 29.97 fps); the Mavic 3's and Mavic 3TA's (wide and thermal) haven't been checked yet. A calibration rod measured on both of a 3TA's videos checks both.
 - **Lens distortion** isn't calibrated for either drone, so measure near the middle of the frame.
 - **Positions** aren't given within 3° of the horizon.

@@ -149,10 +149,10 @@ DEFAULT_TEMPLATE = {
     },
     "measure": {
         "calibration": [
-            {"id": "rod", "name": "Calibration rod", "known_m": 1.24},
-            {"id": "vessel_beam", "name": "Vessel beam", "known_m": None},
-            {"id": "deck_object", "name": "Object on deck", "known_m": None},
-            {"id": "other_object", "name": "Other object", "known_m": None},
+            {"id": "rod", "name": "Calibration rod", "known_m": 1.24, "above_water_m": 0.0},
+            {"id": "vessel_beam", "name": "Vessel beam", "known_m": None, "above_water_m": 0.0},
+            {"id": "deck_object", "name": "Object on deck", "known_m": None, "above_water_m": 0.0},
+            {"id": "other_object", "name": "Other object", "known_m": None, "above_water_m": 0.0},
         ],
         "width_step_pct": 5,
         # where each width starts, as a share of body length (%BL) at a share of its length: southern right whale mothers late in
@@ -266,7 +266,9 @@ def check_template(t: dict, in_use: dict[str, int]) -> dict:
             k = None
         else:
             k = _pct(k, f"The known length of “{name}”", 0.001, 500)
-        cal.append({"id": _rid(r, name, ids), "name": name, "known_m": k})
+        up = r.get("above_water_m")        # an object on deck is measured at its own height, not on the water
+        up = 0.0 if up in (None, "") else _pct(up, f"The height above the water of “{name}”", 0, 50)
+        cal.append({"id": _rid(r, name, ids), "name": name, "known_m": k, "above_water_m": up})
     out["measure"]["calibration"] = cal
     step = _pct(m.get("width_step_pct", 5), "The width spacing", 1, 25)
     if abs(100 / step - round(100 / step)) > 1e-6:

@@ -372,15 +372,17 @@ function bar() {
     return;
   }
   if (!A.only) document.title = `${p.name} – ${A.state.app.name}`;
-  // the project and the flight open (flights are chosen in Project › Current, clips on the timeline or in Setup › Flight)
-  $('#bar').replaceChildren(...[h('b', {}, p.name),
-    A.flight ? h('button', { class: 'link barflight', title: 'Choose another flight in Project › Current', onclick: () => A.goPage('project') }, A.flight.name) : null,
+  // the project and the flight open, with a menu of its flights (Project › Current lists them with their status)
+  const pick = p.flights.length ? h('select', { class: 'barflight', 'aria-label': 'Flight', title: 'Open another flight',
+    onchange: e => { if (e.target.value) A.openFlight(e.target.value); } },
+    A.flight ? null : h('option', { value: '', selected: true }, 'Choose a flight…'),
+    p.flights.map(f => h('option', { value: f.id, selected: f.id === A.fid }, f.name))) : null;
+  $('#bar').replaceChildren(...[h('b', {}, p.name), pick,
     A.flight?.round > 1 ? h('span', { class: 'muted', title: 'In a team, each round of a flight has annotations of its own' }, `round ${A.flight.round}`) : null,
     A.flight ? readyTag(A.flight) : null,
     A.flight?.viewing ? statusTag(A.flight.status) : null,
     A.flight && p.team?.role === 'lead' ? viewAs(A) : null,
-    A.flight?.viewing ? null : A.flight ? statusMenu(A)
-      : p.flights.length ? h('button', { class: 'link barflight', onclick: () => A.goPage('project') }, 'Choose a flight in Project › Current') : null,
+    A.flight?.viewing ? null : A.flight ? statusMenu(A) : null,
     h('div', { id: 'dock' }), h('span', { class: 'grow' }), teamNote(p),
     p.root_missing && h('button', { class: 'danger', onclick: () => A.goPage('project') }, p.data_root ? 'Data folder is missing…' : 'Choose the data folder…'), appName()].filter(Boolean));
   A.layout.dock();

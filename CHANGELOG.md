@@ -2,6 +2,51 @@
 
 The version is set in `app/__init__.py`. The numbers are MAJOR.MINOR.PATCH: MINOR goes up for new features and PATCH for fixes. Until 1.0.0, the first release, project files may change between versions without a way to convert them.
 
+## 0.46.0 — 2027-01-01
+
+- **Fixed: lidar heights were several percent low**, so everything measured on lidar flights came out short (calibration rods 6–10% short on 2025 Inspire 2 flights). Each laser reading was corrected by the lidar box's own tilt reading, as CollatriX does; that reading comes from the box's accelerometer alone, which the motors shake in flight (20–45° while the drone was near level, when the laser held a steady range), and the error only ever adds tilt. The correction now uses **the drone's own pitch and roll** from the flight log (cos pitch × cos roll) by default: the same rods come out within +0.1% to +1.8%. **Lidar tilt** in Setup › Flight (under the height) can choose the box's tilt instead; it is also used when a log has no aircraft pitch and roll. Setup shows which tilt was used and its median.
+- **Height above the water for calibration objects** (Setup › Camera › Calibration, **m up**): an object on a deck or a cabin roof is measured at that height rather than on the water, so objects on deck can calibrate too. Its measurements say the height they were measured at.
+
+## 0.45.0 — 2027-01-01
+
+- **Delete a saved project** in Project › Saved: its folder, with its annotations, goes to the Trash (the Recycle Bin on Windows), where it can be got back. A project opened from another folder is only taken off the list (**Remove**). The project open can't be deleted.
+- **Refresh** in Project › Saved looks through the projects folder again.
+- **The flight menu is back in the top bar**: the flight open, with the project's other flights to open one (Project › Current still lists them with their status).
+- **Ground sampling distance** in Setup › Camera: beside the field of view and the picture's width at 30 m, how much of the water one pixel covers there (looking straight down), for the clip's width in pixels.
+
+## 0.44.0 — 2027-01-01
+
+The camera's clock zone: guessed per flight, shown with its reason, overruled in one place, and checked by the picture.
+
+- **Guessed per flight from where the drone flew.** Finding flights guesses the zone of the camera's clock as local time where the log's drone took off, on that date (with daylight saving), so flights across a time change or in different regions each get their own. A camera with SRTs gives its own (the SRT's clock beside the video's UTC time). The rules that used the phone's zone from AirData (now only for a log with no position) and the zone of the day's other flights are gone.
+- **One place to change it: Setup › Flight metadata and files › Camera's clock**, beside the logs, with where it came from (local time where the drone took off, the SRT, chosen by hand, or the log the picture follows). Choosing a zone matches the logs again in that zone, and the flight takes the log, lidar log and vessel track that fit; GPS clock readings are read again in the new zone. **Match again** goes back to the guess.
+- **The picture checks it.** When **Match** (or Log-video synchronization in Batch processing) can't time the log by the picture's movement, it tries the next best logs and zones on the clips already read (only the zone chosen, if it was chosen by hand). If the picture follows one, the flight takes it, with a note saying which log it left; if none fits, the result says so.
+- **Local time shown** is always where the flight was (or the camera's zone, without a log); the separate Local time setting in Setup › Sync is gone, and Sync shows both zones with their reasons. Find flights shows the camera's zone instead of a drop-down.
+- In a team, analysts can't start Log-video synchronization over the project (it can change a flight's setup now), as they already couldn't for one flight.
+
+## 0.43.7 — 2027-01-01
+
+- **Fixed: a flight could be matched to the wrong log an hour away** (2025-07-09 5P got 7P's log). Finding flights guessed the camera's time zone from the flight log, and AirData keeps the zone of the phone that wrote it (Eastern), not local time where the drone flew (Atlantic). That guess outranked how much of the clips a log covers, so 17% of a later flight's log beat 90% of its own. Now the zone is looked up from where the log's drone took off (on its date, with daylight saving), and the phone's zone is used only for a log with no position. A camera left on home time still matches, with a note. Use Setup › Flight metadata and files › Match again on a flight found before.
+- When a flight's time zone changes, each GPS clock filmed in its clips is read again from the reading typed (it was read in the old zone, and would have stayed an hour off). One that no longer fits the camera's clock is taken away, with a note to read it again.
+
+## 0.43.6 — 2027-01-01
+
+- **Fixed: flights whose lidar box had poor GPS got no lidar heights** (2025-08-09 1P and 2P, 2025-08-12 1P). The box's track had to stay within 15 m of the drone's; on days with few satellites it wanders 20-70 m for minutes. Only the box's time is needed from this match (it keeps GPS time), so a fit up to 40 m is now accepted if it is still at least 3 times better than a wrong time; such a match counts as good to about 2 s instead of half a second, and Setup › Sync says so when it is used.
+- Each time tried in that match must now overlap at least half as much of the flight as the best-overlapping one, so a short flight can't be matched on a minute of the drone sitting on deck (possible since 0.43.5 searches 3 minutes either way).
+
+## 0.43.5 — 2027-01-01
+
+- **Fixed: some flights got no lidar heights** although their lidar file was linked. The lidar box's GPS track is matched to the flight log's, and the search allowed the log's clock to be at most 30 s off; a log can be a minute off (2025-08-06 5P: 60 s). It now looks up to 3 minutes either way; weak matches are still refused as before.
+- The note when the lidar box and the sync disagree no longer calls the lidar box late: the box keeps GPS time, so it now says the clock the sync rests on (usually the camera's) is probably off by that much.
+
+## 0.43.4 — 2027-01-01
+
+- **Fixed: while Log-video synchronization runs over many flights, Project scrolled back up and the box flickered** every couple of seconds. Each refresh emptied the box before refilling it, so the page briefly got shorter and the browser pulled the scroll up; the box is now refilled in one step.
+
+## 0.43.3 — 2027-01-01
+
+- **Fixed: clips over 2 GB wouldn't play on Windows** ("Playback couldn't start: The element has no supported sources"), such as the Inspire 2's 4 GB clips, played as they are. A browser starting a video asks for all of it from the start, and Windows can't send more than 2 GB at once (Python asks it for up to 4 GB). Videos are now sent in pieces of at most 8 MB, as the browser asks for them; smaller clips, copies and Macs were never affected.
+
 ## 0.43.2 — 2026-12-31
 
 - **Python 3.15 is accepted** (as Spyhop accepts it): the start files take Python 3.10 to 3.15. Before, a computer with only Python 3.15 was told to install another. Every package in requirements.lock has a build for 3.15, and the tests pass on it.

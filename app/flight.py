@@ -30,10 +30,8 @@ def parsed(kind: str, name: str, path: Path) -> dict:
 
 
 def local_h_of(rec: dict) -> float:
-    """A flight record's local time zone (see Flight.local_h): its own, its position's (position_tz), or its camera's."""
-    v = rec.get("local_tz_h")
-    if v is None:
-        v = (rec.get("position_tz") or {}).get("offset_h")
+    """A flight record's local time zone (see Flight.local_h): its position's (position_tz), else its camera's."""
+    v = (rec.get("position_tz") or {}).get("offset_h")
     return float(rec["tz_h"] if v is None else v)
 
 
@@ -41,26 +39,45 @@ def interp_angle(q, t, deg):
     return np.degrees(np.interp(q, t, np.unwrap(np.radians(deg)))) % 360
 
 
-def lidar_heights(log: dict, lidar: dict, utc_minus_log: float) -> dict | None:
+def lidar_heights(log: dict, lidar: dict, utc_minus_log: float, tilt: str = "aircraft") -> dict | None:
     """How far the laser's height above the water is from the barometer's height above launch.
 
     The laser often gets no echo from water, so it isn't used on its own: its good readings
     correct the barometer, which is smooth but starts from the deck and drifts.
+
+    A box fixed to the drone reads a slant range when the drone tilts: range x cos(tilt) is the height. `tilt` says
+    whose tilt: "aircraft", the drone's own pitch and roll from its log (cos(pitch) x cos(roll)), or "box", the lidar
+    box's own tilt reading (its accelerometer, as CollatriX and Dawson et al. use it; readings tilted 45 degrees or
+    more are left out). The box's reading can be shaken by the motors in flight (20-45 degrees with the drone near
+    level), which pulls every height down; the aircraft's comes from its flight controller. A log without the
+    aircraft's attitude falls back to the box's (tilt_used says which was used).
     """
     t = lidar["t"] - utc_minus_log
     k = lidar["valid"] & (t > log["t"][0]) & (t < log["t"][-1])
     base = np.interp(t, log["t"], log["height"])
     k &= base > 3
     inflight = int(((t > log["t"][0]) & (t < log["t"][-1]) & (base > 3)).sum())
+    ap, ar = log.get("aircraft_pitch"), log.get("aircraft_roll")
+    have = ap is not None and ar is not None and np.isfinite(ap).sum() > 10 and np.isfinite(ar).sum() > 10
+    used = "aircraft" if tilt == "aircraft" and have else "box"
+    if used == "aircraft":
+        ok = np.isfinite(ap) & np.isfinite(ar)
+        p = np.interp(t, log["t"][ok], ap[ok])
+        r = np.interp(t, log["t"][ok], ar[ok])
+        factor = np.cos(np.radians(p)) * np.cos(np.radians(r))
+    else:
+        k &= np.abs(lidar["tilt"]) < 45
+        factor = np.cos(np.radians(lidar["tilt"]))
     if k.sum() < 5:
         return None
-    diff = lidar["range_m"][k] * np.cos(np.radians(lidar["tilt"][k])) - base[k]
+    diff = lidar["range_m"][k] * factor[k] - base[k]
     near = np.abs(diff - np.median(diff)) < 6
     if near.sum() < 5:
         return None
     mid = float(np.median(diff[near]))
     return {"t": t[k][near], "diff": diff[near], "median": mid, "sd": float(1.4826 * np.median(np.abs(diff[near] - mid))),
-            "used": int(near.sum()), "readings": inflight, "rejected": int((~near).sum())}
+            "used": int(near.sum()), "readings": inflight, "rejected": int((~near).sum()), "tilt": used,
+            "tilt_median_deg": round(float(np.median(np.degrees(np.arccos(np.clip(factor[k][near], -1, 1))))), 1)}
 
 
 def _mode(d, width=10.0):
@@ -134,9 +151,9 @@ class Flight:
 
     @property
     def local_h(self) -> float:
-        """The local time zone shown (where the survey was): its own setting, else the zone where the flight log says the
-        flight was (on its date, with daylight saving), else the zone the camera's clock was set to. Only for showing
-        times; the camera's zone (tz_h) is what turns its clock into UTC."""
+        """The local time zone shown (where the survey was): the zone where the flight log says the flight was (on its
+        date, with daylight saving), else the zone the camera's clock was set to. Only for showing times; the camera's
+        zone (tz_h) is what turns its clock into UTC."""
         return local_h_of({**self.rec, "position_tz": self.position_tz})
 
     def camera_start(self, clip: dict) -> tuple[float | None, str | None]:
@@ -195,7 +212,7 @@ class Flight:
 
     # ------------------------------------------------------------ height
     def _heights(self):
-        self.laser = lidar_heights(self.log, self.lidar, self.lidar_match["utc_minus_log_s"]) \
+        self.laser = lidar_heights(self.log, self.lidar, self.lidar_match["utc_minus_log_s"], self.rec.get("lidar_tilt") or "aircraft") \
             if self.log and self.lidar and self.lidar_match else None
         src = self.rec.get("height_source", "auto")
         given = self.rec.get("launch_height_m")
@@ -414,13 +431,16 @@ class Flight:
                    cm_per_px=100 * h / cam.f if pitch < -80 else None)
         return out
 
-    def locate(self, clip: dict, media_s: float, points: list, pose: dict | None = None) -> list:
+    def locate(self, clip: dict, media_s: float, points: list, pose: dict | None = None, above_m: float = 0.0) -> list:
+        """Where pixels fall on the water, or on a level surface `above_m` above it (such as a deck)."""
         p = pose or self.pose(clip, media_s)
         if not p["position"]:
             return [None] * len(points)
         cam, rot, got = self.camera(clip, media_s), np.array(p["rot"]), []
+        if p["height"] - above_m <= 0:
+            return [None] * len(points)
         for x, y in points:
-            en = geo.to_surface(cam.ray(x, y), rot, p["height"])
+            en = geo.to_surface(cam.ray(x, y), rot, p["height"] - above_m)
             if en is None:
                 got.append(None)
                 continue
@@ -438,7 +458,7 @@ class Flight:
                # every clip whose zoom is known (its SRT's focal length), with its zoomed stretches (none: never zoomed)
                "zoomed": {c["id"]: self.zoomed(c) for c in self.all_clips() if c["id"] in self.focal and self.lens(c).get("focal_eq")}}
         if self.laser:
-            out["height"].update({k: self.laser[k] for k in ("median", "sd", "used", "readings", "rejected")})
+            out["height"].update({k: self.laser[k] for k in ("median", "sd", "used", "readings", "rejected", "tilt", "tilt_median_deg")})
         if self.vessel:
             out["vessel"] = self.vessel_summary()
         if self.log:

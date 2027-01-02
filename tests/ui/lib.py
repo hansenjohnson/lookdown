@@ -210,7 +210,7 @@ class Page:
         await self.flight(flight)
 
     async def flight(self, name):
-        """Open a flight from Project › Current (the only place flights are chosen)."""
+        """Open a flight from Project › Current (the top bar has a menu of them too)."""
         if await self.js("__app.flight?.name") == name:
             return
         await self.top("Project"); await self.wait(300); await self.sub("Current"); await self.wait(300)

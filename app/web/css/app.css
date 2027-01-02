@@ -174,7 +174,7 @@ table.projects { width:100%; margin-bottom:8px; } table.projects td { vertical-a
   border:1px solid var(--accent); border-radius:8px; background:var(--panel); color:var(--accent); box-shadow:0 1px 2px rgba(0,0,0,.08); font-size:12px; }
 #bar .appname b { font-size:13px; font-weight:700; letter-spacing:.2px; } #bar .appname span { color:var(--muted); font-variant-numeric:tabular-nums; }
 #bar .appname:hover { background:var(--accent); color:#fff; } #bar .appname:hover span { color:#e3eef4; }
-#bar .barflight { font-size:13px; color:var(--text); }
+#bar .barflight { font-size:13px; max-width:22em; }
 /* the step table of a follow */
 table.steps { font-size:12px; width:100%; } table.steps td, table.steps th { vertical-align:top; padding:2px 4px 2px 0; } table.steps .beh { display:flex; align-items:center; gap:3px; } table.steps tr.cur td { background:#fff4d6; }
 table.steps .beh { white-space:nowrap; cursor:pointer; } table.steps button.mini { padding:0 4px; font-size:11px; line-height:1.3; margin-left:2px; }

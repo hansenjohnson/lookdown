@@ -114,3 +114,36 @@ def test_heading_check_tells_true_from_magnetic():
     assert mag["looks"] == "magnetic" and abs(mag["log_minus_track"] - 17) < 1 and abs(mag["after_correction"]) < 2
     tru = _legs_flight(0.5, "magnetic").heading_check()        # treated as magnetic, but it is true
     assert tru["looks"] == "true" and abs(tru["after_correction"] + 16.5) < 2
+
+
+def test_a_failed_match_tries_the_next_log_and_zone(monkeypatch):
+    """The picture's movement doesn't follow the log the clips were given (the wrong one, an hour away): the next best
+    log and zone that Match again ranks are tried on the clips already measured, and the first that fits is put in the
+    flight's setup, marked as found by the picture."""
+    from types import SimpleNamespace as NS
+    from app import server
+    base = turning_log()
+    right = {**base, "t": base["t"] + 1_752_092_000.0}
+    fpx, width = 600.0, motion.WIDTH
+    local = 1_752_081_250.0                              # the camera's clock, local time (UTC-3) written as if UTC
+    s0 = local + 3 * 3600                                # media 0 in UTC
+    m = fake_measure(right, s0, 0.0, fpx)                # the camera clock and the log clock agree (both UTC)
+    clip = {"id": "c", "name": "DJI_0283", "media": {"created": local, "width": width}}
+    rec = {"id": "f", "tz_h": -4.0, "created_is_local": True, "log": {"path": "wrong.csv"}, "tz_from": "place"}
+    alt = {"log": {"path": "right.csv", "importer": "airdata"}, "lidar": None, "vessel": None, "tz_h": -3.0, "created_is_local": True}
+    changed = []
+    p = NS(record=lambda fid: rec, rematch=lambda fid, zone=None: {"others": [alt]}, path=lambda x: x,
+           update_flight=lambda fid, ch: changed.append(ch))
+    f = NS(rec=rec, srt={}, camera=lambda c: NS(f=fpx))
+    monkeypatch.setattr(server, "parsed", lambda kind, imp, path: right)
+    got = server.App._other_log(p, f, [(clip, local + 4 * 3600, m)])
+    assert got and got[1]["ok"] and abs(got[1]["camera_minus_log_s"]) < 0.1 and got[0][0][1] == s0
+    assert changed[0]["log"] == "right.csv" and changed[0]["tz_h"] == -3.0 and changed[0]["tz_from"] == "picture"
+    assert "didn't follow wrong.csv" in changed[0]["match_note"]
+    # nothing else the picture follows: False; nothing else to try: None
+    still = {**m, "dx": np.zeros_like(m["dx"]), "dy": np.zeros_like(m["dy"])}
+    changed.clear()
+    assert server.App._other_log(p, f, [(clip, local + 4 * 3600, {**still, "dx": np.random.default_rng(1).normal(0, 3, len(m["t"]))})]) is False
+    assert not changed
+    p.rematch = lambda fid, zone=None: {"others": []}
+    assert server.App._other_log(p, f, [(clip, local + 4 * 3600, m)]) is None

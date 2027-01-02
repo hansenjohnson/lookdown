@@ -1,5 +1,5 @@
 // The Project tab: this project (its name, data folder and flights), the other projects, and finding flights to add.
-import { h, api, busy, toast, day, clock, dur, zone, info, num } from './util.js';
+import { h, api, busy, toast, day, clock, dur, zone, zoneWhy, info, num } from './util.js';
 import { STATES, statusTag, liveStatus, readiness } from './status.js';
 import { pickFolder, modal } from './dialogs.js';
 import { myFlights } from './team.js';
@@ -78,6 +78,11 @@ function motionBatchBox(A) {
   const head = h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Log-video synchronization',
     info('Matches each flight’s log to its picture’s movement (as Match in Setup › Sync does): the turns of the camera in the log are lined up with the picture sliding, to about a tenth of a second. Each flight’s clips are read once, a minute or two each. Flights already matched are left as they are unless you choose Match again.')));
   box.append(head, h('p', { class: 'muted' }, 'Looking…'));
+  fillMotion(A, box, head);
+  return box;
+}
+/** Fill the box once the counts are in, all at once, so it never shrinks in between (which pulled the page's scroll up). */
+function fillMotion(A, box, head) {
   const NAMES = { matched: 'matched', failed: 'couldn’t be matched', not_matched: 'not matched yet', queued: 'waiting', running: 'reading now', error: 'stopped by a problem' };
   api('project/motion').then(M => {
     const n = M.counts, busyNow = (n.queued || 0) + (n.running || 0), run = M.flights.find(f => f.state === 'running');
@@ -94,11 +99,10 @@ function motionBatchBox(A) {
       !busyNow && n.matched ? h('button', { class: 'link', onclick: e => { if (confirm('Match every flight again, including those already matched?')) busy(e.target, async () => { const r = await api('project/motion', { redo: true }); A.update(r.state); }); } }, 'Match every flight again') : null].filter(Boolean));
     clearTimeout(motionPoll);
     // while it runs, only this box is drawn again (the rest of the page, and anything being typed, stays as it is)
-    if (busyNow) motionPoll = setTimeout(() => { const el = document.getElementById('motion-box'); if (el && A.page === 'project') el.replaceWith(motionBatchBox(A)); }, 2000);
+    if (busyNow) motionPoll = setTimeout(() => { if (box.isConnected && A.page === 'project') fillMotion(A, box, head); }, 2000);
     else if (wasBusy) { wasBusy = false; api('state').then(st => A.update(st)).catch(() => {}); }      // finished: the flights' setup and readiness
     if (busyNow) wasBusy = true;
   }).catch(e => box.replaceChildren(head, h('p', { style: 'color:var(--alert)' }, e.message)));
-  return box;
 }
 
 /** The project's flights, with their status (and whether their setup was reviewed), filtered by status. Click one to open it. */
@@ -145,13 +149,20 @@ export function savedTab(A) {
   const st = A.state, cur = st.project?.folder;
   const open = (f, b) => busy(b, async () => { await A.update(await api('project/open', { folder: f })); A.goPage?.('project'); });
   const all = st.projects;
+  const remove = (x, b) => {
+    if (!confirm(x.elsewhere ? `Take ${x.name} off this list? Its folder (${x.folder}) isn’t touched, and Open from another folder brings it back.`
+      : `Delete ${x.name}? Its folder, with its annotations, goes to the ${/Win/.test(navigator.platform) ? 'Recycle Bin' : 'Trash'}, where it can be got back.`)) return;
+    busy(b, async () => { const r = await api('project/remove', { folder: x.folder }); A.update(r.state); toast(r.done === 'trash' ? `${x.name} moved to the ${/Win/.test(navigator.platform) ? 'Recycle Bin' : 'Trash'}.` : `${x.name} taken off the list.`); });
+  };
   return [h('h2', {}, 'Projects'),
     all.length ? h('table', { class: 'ann projects' }, h('tbody', {}, all.map(x => { const now = x.folder === cur;
       return h('tr', { class: now ? 'sel' : null, onclick: e => now ? A.goPage?.('project') : open(x.folder, e.currentTarget) },
         h('td', {}, h('b', {}, x.name), x.elsewhere ? h('div', { class: 'muted', style: 'white-space:normal' }, x.folder) : null),
         h('td', { class: 'muted' }, `${x.flights} flight${x.flights === 1 ? '' : 's'}`), h('td', { class: 'muted' }, day(x.changed)),
-        h('td', { class: 'acts' }, now ? h('span', { class: 'muted' }, 'Open now') : h('button', {}, 'Open'))); }))) : h('p', { class: 'muted' }, 'No projects yet: create one in ', h('button', { class: 'link', onclick: () => A.goPage('project') }, 'Current'), '.'),
+        h('td', { class: 'acts' }, now ? h('span', { class: 'muted' }, 'Open now') : [h('button', {}, 'Open'), ' ',
+          h('button', { class: 'link', title: x.elsewhere ? 'Take it off this list (its folder isn’t touched)' : 'Move it to the Trash', onclick: e => { e.stopPropagation(); remove(x, e.target); } }, x.elsewhere ? 'Remove' : 'Delete')])); }))) : h('p', { class: 'muted' }, 'No projects yet: create one in ', h('button', { class: 'link', onclick: () => A.goPage('project') }, 'Current'), '.'),
     h('div', { class: 'row', style: 'margin-top:8px' },
+      h('button', { title: 'Look in the projects folder again (for projects copied in or removed outside the program)', onclick: e => busy(e.target, async () => A.update(await api('state'))) }, 'Refresh'),
       h('button', { title: st.projects_dir, onclick: e => busy(e.target, () => api('reveal', { which: 'projects' })) }, 'Show projects folder'),
       h('button', { title: 'Open a project kept in another folder', onclick: async e => { const f = await pickFolder('Open a project', undefined, true); if (f) open(f, e.target); } }, 'Open from another folder…'))];
 }
@@ -189,7 +200,7 @@ export async function findFlights(A, btn) {
       for (const r of rows) (groups[r.start_local == null ? 'Unknown date' : day(r.start_local)] ||= []).push(r);
       const keep = body.scrollTop;
       body.replaceChildren(rows.length ? h('table', { class: 'ann import' },
-        h('thead', {}, h('tr', {}, h('th', {}, ''), ['Flight name', 'Folder', 'Starts (local)', 'Clips', 'Platform', 'Flight log', 'Lidar log', 'Local time', ''].map(t => h('th', {}, t)))),
+        h('thead', {}, h('tr', {}, h('th', {}, ''), ['Flight name', 'Folder', 'Starts (local)', 'Clips', 'Platform', 'Flight log', 'Lidar log', 'Camera clock', ''].map(t => h('th', {}, t)))),
         Object.entries(groups).map(([d, rs]) => h('tbody', {},
           h('tr', { class: 'group' }, h('td', {}, h('input', { type: 'checkbox', 'aria-label': `Tick all of ${d}`, checked: rs.every(r => r.use), onchange: e => { rs.forEach(r => tick(r, e.target.checked)); draw(); } })),
             h('td', { colspan: 9 }, h('b', {}, d), h('span', { class: 'muted' }, `  ${rs.length} folder${rs.length === 1 ? '' : 's'}`))),
@@ -208,8 +219,7 @@ export async function findFlights(A, btn) {
             h('td', {}, h('select', { 'aria-label': 'Platform', title: r.platform_guessed ? 'A guess: check it' : '', class: r.platform_guessed ? 'guess' : '', onchange: e => { r.platform = e.target.value; } },
               Object.entries(S.found.platforms).map(([k, n]) => h('option', { value: k, selected: k === r.platform }, n)))),
             h('td', {}, pick(r, 'log', S.found.logs)), h('td', {}, pick(r, 'lidar', S.found.lidars)),
-            h('td', {}, h('select', { 'aria-label': 'Local time', onchange: e => { r.tz_h = +e.target.value; } },
-              Array.from({ length: 53 }, (_, i) => -12 + i / 2).map(z => h('option', { value: String(z), selected: z === r.tz_h }, zone(z))))),
+            h('td', { class: 'mono', title: zoneWhy(r) + ' Change it after adding, in Setup › Flight metadata and files.' }, zone(r.tz_h)),
             h('td', {}, r.ignored ? h('span', { class: 'muted' }, 'Ignored') : r.match_note ? h('span', { class: 'tag fair', title: r.match_note }, 'Check') : '')))))) :
         h('p', {}, S.rows.length ? 'Nothing matches.' : 'No new videos were found here.'),
         S.found.problems.length ? h('details', { class: 'box warn' }, h('summary', {}, `${S.found.problems.length} file${S.found.problems.length === 1 ? '' : 's'} couldn’t be used`),

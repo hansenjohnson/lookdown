@@ -14,12 +14,11 @@ import math
 import os
 import re
 import secrets
-from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 import numpy as np
 
-from . import __version__, importers
+from . import __version__, importers, timesync
 from .catalog import Catalog
 from .config import add_recent, projects_dir, read_json, save_settings, settings, write_json
 from .annotations import DEFAULT_TEMPLATE, Store, check_template, merged, status_of
@@ -254,15 +253,16 @@ class Project:
                 "created_is_local": bool(f.get("created_is_local")), "launch_height_m": None, "height_source": "auto",
                 "heading_ref": None, "heading_offset_deg": 0.0, "log_nudge_s": 0.0, "camera": None, "notes": "",
                 "log": f.get("log"), "lidar": f.get("lidar"), "vessel": f.get("vessel"), "vessel_offset_s": 0.0, "match_note": f.get("match_note"),
-                "clips": [_new_clip(c) for c in f["clips"]]})
+                "tz_from": f.get("tz_from") if f.get("tz_from") in TZ_FROM else None, "clips": [_new_clip(c) for c in f["clips"]]})
         self.data["flights"].sort(key=lambda f: min((c["media"].get("created") or 0 for c in f["clips"]), default=0))
         self.save()
 
     # what the Flight tab may change: name -> check
     FIELDS = {"name": lambda v: str(v).strip()[:80] or "Flight", "notes": lambda v: str(v)[:5000],
               "platform": lambda v: v if v in PLATFORMS else _bad("platform"),
-              "tz_h": lambda v: _num(v, -14, 14), "local_tz_h": lambda v: None if v in (None, "") else _num(v, -14, 14), "launch_height_m": lambda v: None if v in (None, "") else _num(v, 0, 50),
+              "tz_h": lambda v: _num(v, -14, 14), "tz_from": lambda v: v if v in TZ_FROM else None, "launch_height_m": lambda v: None if v in (None, "") else _num(v, 0, 50),
               "height_source": lambda v: v if v in ("auto", "lidar", "barometer") else _bad("height source"),
+              "lidar_tilt": lambda v: v if v in ("aircraft", "box") else _bad("lidar tilt"),
               "heading_ref": lambda v: v if v in (None, "true", "magnetic") else _bad("heading reference"),
               "heading_offset_deg": lambda v: _num(v, -180, 180), "log_nudge_s": lambda v: _num(v, -3600, 3600),
               "vessel_offset_s": lambda v: _num(v, -3600, 3600),
@@ -353,8 +353,33 @@ class Project:
             clean[k] = self.FIELDS[k](v)
         if "name" in clean:
             self._unique(clean["name"], fid)
+        moved = any(k in clean and clean[k] != rec.get(k) for k in ("tz_h", "created_is_local"))
         rec.update(clean)
+        if moved:
+            self._reread_clocks(fid)
         self.save()
+
+    def _reread_clocks(self, fid: str):
+        """After the camera's time zone changes, each GPS clock filmed in a clip is read again from the reading typed
+        (which was read in the old zone). One that no longer fits the camera's clock is taken away, with a note."""
+        rec = self.record(fid)
+        if not any(c.get("anchor") for c in rec["clips"]):
+            return
+        f, lost = self.flight(fid), []
+        for c in rec["clips"]:
+            a = c.get("anchor")
+            if not a:
+                continue
+            start, _ = f.camera_start(c)
+            try:
+                utc, tz = timesync.read_clock(a["reading"], start + a["media_s"], f.local_h)
+                c["anchor"] = {**a, "utc": utc, "tz_h": tz}
+            except (TypeError, ValueError):
+                c["anchor"] = None
+                lost.append(c["name"])
+        if lost:
+            note = f"The GPS clock filmed in {', '.join(lost)} no longer fits the camera's clock in this time zone: read it again in Setup › Sync."
+            rec["match_note"] = f"{rec['match_note']} {note}" if rec.get("match_note") else note
 
     def _log_file(self, kind: str, path) -> dict | None:
         """A log chosen in Setup: a file in the data folder that a log importer of that kind reads."""
@@ -429,8 +454,9 @@ class Project:
         self.save()
         return {"added": added, "changed": changed, "missing": missing}
 
-    def rematch(self, fid: str) -> dict | None:
-        """The log and time zone the clips suggest now (after clips were added or taken out). Nothing is changed."""
+    def rematch(self, fid: str, zone: float | None = None) -> dict | None:
+        """The log and time zone the clips suggest now (after clips were added or taken out), or with the camera's clock
+        in `zone` (chosen by hand). Nothing is changed. `others`: the next best choices, each in the same form."""
         rec = self.record(fid)
         cat = self.catalog()
         if self.root.is_dir():
@@ -446,8 +472,8 @@ class Project:
         logs = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "log" and "problem" not in e]
         lidars = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "lidar" and "problem" not in e]
         vessels = [{"path": rel, **e["info"]} for rel, e in sorted(files.items()) if e.get("kind") == "vessel" and "problem" not in e]
-        s = self._suggest(str(PurePosixPath(rec["clips"][0]["path"]).parent) if rec["clips"] else ".", clips, logs, lidars, vessels=vessels)
-        return {k: s[k] for k in ("log", "lidar", "vessel", "tz_h", "created_is_local", "match_note")}
+        s = self._suggest(str(PurePosixPath(rec["clips"][0]["path"]).parent) if rec["clips"] else ".", clips, logs, lidars, vessels, zone)
+        return {k: s[k] for k in ("log", "lidar", "vessel", "tz_h", "created_is_local", "tz_from", "match_note", "others")}
 
     def remove_flight(self, fid: str):
         self.record(fid)
@@ -493,21 +519,10 @@ class Project:
         for folder, clips in groups.items():
             clips.sort(key=lambda c: (c.get("_srt_start") or c["media"].get("created") or 0, c["name"]))
             flights.append(self._suggest(folder, clips, logs, lidars, vessels=vessels))
-        # a doubtful time zone is tried again with the zone the day's other flights agree on
-        days: dict[str, list] = {}
-        for f in flights:
-            if f["log"] and not f["match_note"]:
-                days.setdefault(f["_day"], []).append(f["tz_h"])
-        for i, f in enumerate(flights):
-            hint = days.get(f["_day"])
-            if f["match_note"] and hint:
-                again = self._suggest(f["folder"], groups[f["folder"]], logs, lidars, max(set(hint), key=hint.count), vessels)
-                if again["log"]:
-                    flights[i] = again
         ignored = set(self.data.get("ignored", []))
         taken = {f["name"].casefold() for f in self.data["flights"]}
         for f in flights:
-            f.pop("_day", None)
+            f.pop("others", None)
             for c in f["clips"]:
                 for k in [k for k in c if k.startswith("_")]:
                     del c[k]
@@ -522,12 +537,12 @@ class Project:
                 "vessels": [_brief(g) for g in vessels], "problems": problems,
                 "platforms": {k: v["name"] for k, v in PLATFORMS.items()}, "sub": sub}
 
-    def _suggest(self, folder: str, clips: list, logs: list, lidars: list, day_zone: float | None = None, vessels: list = ()) -> dict:
+    def _suggest(self, folder: str, clips: list, logs: list, lidars: list, vessels: list = (), zone: float | None = None) -> dict:
         parts = [p for p in PurePosixPath(folder).parts if p != "."]
         if any(p.upper() == "DCIM" for p in parts):          # a drone's card copied whole: named by the folders above DCIM
             parts = parts[:[p.upper() for p in parts].index("DCIM")]
         out = {"folder": folder, "name": " ".join(parts[-2:]) or self.root.name, "tz_h": 0.0, "created_is_local": False,
-               "log": None, "lidar": None, "vessel": None, "platform": None, "match_note": None}
+               "log": None, "lidar": None, "vessel": None, "platform": None, "match_note": None, "tz_from": None, "others": []}
         enc = " ".join(c["media"]["encoder"] for c in clips).lower().replace(" ", "")
         srt = any(c["srt"] for c in clips)
         for k, v in PLATFORMS.items():
@@ -537,28 +552,21 @@ class Project:
         else:
             out["platform"] = next((k for k, v in PLATFORMS.items() if v["match"]["srt"] == srt), next(iter(PLATFORMS)))
             out["platform_guessed"] = True
-        t0 = min((c.get("_srt_start") or c["media"].get("created") or 0 for c in clips), default=0)
-        out["_day"] = datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d") if t0 else ""
-        got = match_log(clips, logs, day_zone)
+        got = match_log(clips, logs, zone)
         if got:
-            g, src, z = got["log"], got["src"], got["zone"]
-            out.update(log={"path": g["path"], "importer": g["importer"]}, created_is_local=src == "created" and z != 0,
-                       tz_h=z if (z or src == "srt") else (g["local_offset_h"] or 0.0), match_note=got["note"])
-            z = max(lidars, key=lambda x: _shared(x["start"], x["end"], g["start"], g["end"]), default=None)
-            if z and _shared(z["start"], z["end"], g["start"], g["end"]) > 30:
-                out["lidar"] = {"path": z["path"], "importer": z["importer"]}
-            # the vessel's track: the file that covers most of the flight log (its times are UTC already)
-            z = max(vessels, key=lambda x: _shared(x["start"], x["end"], g["start"], g["end"]), default=None)
-            if z and _shared(z["start"], z["end"], g["start"], g["end"]) > 30:
-                out["vessel"] = {"path": z["path"], "importer": z["importer"]}
+            out.update(self._choice(got, got["place"], lidars, vessels, clips, zone), match_note=got["note"])
+            out["others"] = [self._choice(o, _place_zone(o["log"]), lidars, vessels, clips, zone) for o in got["others"]]
         else:
             out["match_note"] = "No flight log covers these clips' times. Without one there are no positions."
-        for c in clips:       # the SRT's local clock beside the file's UTC creation time gives the camera's time zone
-            if c.get("_srt_start") and c["media"].get("created") and not out["created_is_local"]:
-                h = round((c["_srt_start"] - c["media"]["created"]) / 1800) / 2
-                if abs(c["_srt_start"] - c["media"]["created"] - h * 3600) < 120 and -12 <= h <= 14:
-                    out["tz_h"] = h
-                    break
+            if zone is not None:
+                out.update(tz_h=zone, tz_from="hand")
+            else:
+                for c in clips:   # the SRT's local clock beside the file's UTC creation time still gives the camera's zone
+                    if c.get("_srt_start") and c["media"].get("created"):
+                        h = round((c["_srt_start"] - c["media"]["created"]) / 1800) / 2
+                        if abs(c["_srt_start"] - c["media"]["created"] - h * 3600) < 120 and -12 <= h <= 14:
+                            out.update(tz_h=h, tz_from="srt")
+                            break
         odd = _stray(clips)
         if odd:
             out["match_note"] = " ".join(x for x in (odd, out["match_note"]) if x)
@@ -567,6 +575,32 @@ class Project:
             made = c["media"].get("created")
             out["start_local"] = c.get("_srt_start") or (made if out["created_is_local"] else made + out["tz_h"] * 3600 if made else None)
         out["clips"] = list(clips)
+        return out
+
+    @staticmethod
+    def _choice(got: dict, place: float | None, lidars: list, vessels: list, clips: list, zone: float | None) -> dict:
+        """A log and camera zone from match_log, as a flight's settings: the lidar log and vessel track that cover that
+        log most, the camera's zone, and where that zone came from (tz_from: hand, srt, utc, place or fit)."""
+        g, src, z = got["log"], got["src"], got["zone"]
+        out = {"log": {"path": g["path"], "importer": g["importer"]}, "lidar": None, "vessel": None,
+               "created_is_local": src == "created" and z != 0}
+        if zone is not None:
+            out.update(tz_h=zone, tz_from="hand")
+        elif src == "created" and z == 0:              # the clips' times are UTC: the zone is only for showing local time
+            out.update(tz_h=place if place is not None else (g.get("local_offset_h") or 0.0), tz_from="utc")
+        else:
+            out.update(tz_h=z, tz_from="place" if z == place else "fit")
+        if zone is None:
+            for c in clips:       # the SRT's local clock beside the file's UTC creation time gives the camera's time zone
+                if c.get("_srt_start") and c["media"].get("created") and not out["created_is_local"]:
+                    h = round((c["_srt_start"] - c["media"]["created"]) / 1800) / 2
+                    if abs(c["_srt_start"] - c["media"]["created"] - h * 3600) < 120 and -12 <= h <= 14:
+                        out.update(tz_h=h, tz_from="srt")
+                        break
+        for key, files in (("lidar", lidars), ("vessel", vessels)):     # the file that covers most of the log (UTC already)
+            x = max(files, key=lambda x: _shared(x["start"], x["end"], g["start"], g["end"]), default=None)
+            if x and _shared(x["start"], x["end"], g["start"], g["end"]) > 30:
+                out[key] = {"path": x["path"], "importer": x["importer"]}
         return out
 
     def files_for(self, fid: str) -> dict:
@@ -676,14 +710,20 @@ def _dist_m(lat1, lon1, lat2, lon2):
 ZONES = [z / 2 for z in range(-24, 29)]
 
 
-def match_log(clips: list, logs: list, day_zone: float | None = None) -> dict | None:
+TZ_FROM = ("hand", "srt", "utc", "place", "fit", "picture")      # where a flight's camera zone came from (see _choice)
+
+
+def match_log(clips: list, logs: list, zone: float | None = None) -> dict | None:
     """The flight log, and the time zone of the camera's clock, that best fit these clips.
 
     A clip's clock is its SRT's (local time) or its file's creation time (UTC, or local on some cameras).
     Each log and zone is scored, in order, by: whether the drone's GPS in the SRT agrees with the log;
-    whether the zone is a likely one (the log's own local zone, or the day's, or a whole hour: zones
-    such as UTC-3:30 are tried but rank lower); and how much of the clips the log covers. A shift of half
-    an hour can slide clips into the wrong log, so a match that wins only on coverage is marked for checking.
+    whether the zone is a likely one (local time where the log's drone took off, else the log's own zone,
+    else a whole hour: zones such as UTC-3:30 are tried but rank lower); and how much of the clips the log
+    covers. A shift of half an hour can slide clips into the wrong log, so a match that wins only on
+    coverage is marked for checking. With `zone` (chosen by hand) only that zone is tried for the camera's
+    clock (a creation time may still be UTC). `others`: the next best logs and zones, to try if the
+    picture's movement doesn't follow the best one.
     """
     cands = []                                   # (camera time of media 0, duration, source, clip)
     for c in clips:
@@ -705,7 +745,7 @@ def match_log(clips: list, logs: list, day_zone: float | None = None) -> dict | 
             if not mine:
                 continue
             total = sum(x[1] for x in mine)
-            for z in ZONES:
+            for z in ZONES if zone is None else ([zone, 0.0] if src == "created" and zone != 0 else [zone]):
                 sh = [_shared(s - z * 3600, s - z * 3600 + d, g["start"], g["end"]) for s, d, _, _ in mine]
                 if max(sh) <= -600:                     # a clip may stop before the log starts, like one that only films the GPS clock
                     continue
@@ -725,12 +765,13 @@ def match_log(clips: list, logs: list, day_zone: float | None = None) -> dict | 
                         gps = 1 if m < 300 else -1 if m > 1000 else 0
                 whole = z == int(z)
                 own = g.get("local_offset_h")
-                if src == "created" and z == 0:
-                    zone_ok = 2                            # a creation time in UTC, as it should be
-                elif own is not None:
+                place = _place_zone(g)
+                if src == "created" and z == 0 or zone is not None:
+                    zone_ok = 2                            # a creation time in UTC, as it should be; or the zone chosen
+                elif place is not None:                    # local time where the drone took off: the camera's likeliest
+                    zone_ok = 2 if z == place else 1 if whole else 0
+                elif own is not None:                      # (a log with no position: the zone of the phone that wrote it)
                     zone_ok = 2 if z == own else 1 if whole else 0
-                elif day_zone is not None:
-                    zone_ok = 2 if z == day_zone else 1 if whole else 0
                 else:
                     zone_ok = 2 if whole else 0
                 scored.append(((gps, zone_ok, round(min(cover, 1.0), 1), cover), g, src, z))
@@ -742,21 +783,42 @@ def match_log(clips: list, logs: list, day_zone: float | None = None) -> dict | 
     note = []
     if gps < 0:
         note.append("The drone's GPS in the SRT doesn't agree with this log.")
-    own = best[1].get("local_offset_h")
+    own, place = best[1].get("local_offset_h"), _place_zone(best[1])
     if zone_ok < 2 and gps <= 0:
         z = best[3]
-        why = ("isn't the log's own" if own is not None else "isn't the zone of the day's other flights" if day_zone is not None and z == int(z)
+        why = (f"isn't local time where the drone flew ({zone_name(place)})" if place is not None else "isn't the log's own" if own is not None
                else "isn't a whole hour")
-        note.append(f"The time zone ({_zone(z)}) {why}.")
+        note.append(f"The time zone ({zone_name(z)}) {why}.")
     if cover < 0.5:
         note.append(f"The log covers only {round(100 * cover)}% of the clips.")
     rival = next((x for x in scored[1:] if x[1]["path"] != best[1]["path"] and x[0][:2] == best[0][:2] and x[0][3] >= 0.5), None)
     if rival and gps <= 0:
         note.append(f"{PurePosixPath(rival[1]['path']).name} fits these times too.")
-    return {"log": best[1], "src": best[2], "zone": best[3], "note": " ".join(note) or None}
+    others, seen = [], {(best[1]["path"], best[3])}
+    for x in scored[1:]:
+        if x[0][3] >= 0.3 and x[0][0] >= 0 and x[3] == int(x[3]) and (x[1]["path"], x[3]) not in seen and len(others) < 3:
+            seen.add((x[1]["path"], x[3]))
+            others.append({"log": x[1], "src": x[2], "zone": x[3]})
+    return {"log": best[1], "src": best[2], "zone": best[3], "note": " ".join(note) or None, "place": place, "others": others}
 
 
-def _zone(z: float) -> str:
+def _place_zone(g: dict) -> float | None:
+    """The UTC offset, in hours, where and when a log's drone took off (its first position), daylight saving included;
+    None without a position. A camera's clock is most likely set to local time there, whatever zone the phone that
+    wrote the log was in (AirData keeps the phone's)."""
+    if "_place" not in g:
+        g["_place"] = None
+        if g.get("track"):
+            from . import timezones
+            t, la, lo = g["track"][0]
+            try:
+                g["_place"] = (timezones.local_at(float(la), float(lo), float(t)) or {}).get("offset_h")
+            except (OSError, ValueError):
+                pass
+    return g["_place"]
+
+
+def zone_name(z: float) -> str:
     h, m = divmod(round(abs(z) * 60), 60)
     return f"UTC{'+' if z >= 0 else '−'}{h}" + (f":{m:02d}" if m else "")
 
@@ -838,6 +900,26 @@ def make_folder(parent: str, name: str) -> str:
     except OSError as e:
         raise ProjectError(f"{q} couldn't be made: {e.strerror}.") from e
     return str(q)
+
+
+def remove_project(folder: str, open_folder: Path | None = None) -> str:
+    """Take a saved project off this computer's list: one in the projects folder goes to the Trash (with its annotations
+    and everything else in its folder, so it can be got back); one opened from another folder is only taken off the
+    list, its folder left as it is. Returns what was done: "trash" or "forgotten"."""
+    from .config import forget_recent, to_trash
+    d = Path(folder)
+    if open_folder is not None and d.exists() and d.resolve() == Path(open_folder).resolve():
+        raise ProjectError("Close this project before deleting it.")
+    mine = d.exists() and d.parent.resolve() == projects_dir().resolve()
+    if mine:
+        if not (d / "project.json").is_file():
+            raise ProjectError(f"{d.name} isn't a project.")
+        try:
+            to_trash(d)
+        except OSError as e:
+            raise ProjectError(f"{d.name} couldn't be moved to the Trash: {e}") from e
+    forget_recent(d)
+    return "trash" if mine else "forgotten"
 
 
 def list_projects() -> list[dict]:

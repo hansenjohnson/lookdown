@@ -78,15 +78,28 @@ def match_srt_to_log(clips: list[tuple], log: dict) -> dict | None:
     return {"camera_minus_log_s": round(d, 2), "height_rms_m": round(dh, 3), "position_rms_m": round(dp, 2)}
 
 
+LIDAR_SEARCH_S = 180       # how far the flight log's clock may be from the lidar box's GPS time (one log was 60 s off)
+LIDAR_FIT_M = 15           # a track fit within this is good to LIDAR_SIGMA; worse GPS (to LIDAR_ROUGH_M) only to LIDAR_ROUGH_SIGMA
+LIDAR_ROUGH_M, LIDAR_ROUGH_SIGMA = 40, 2.0
+
+
 def match_lidar_to_log(lidar: dict, log: dict) -> dict | None:
-    """Slide the lidar box's GPS track along the drone's. Returns UTC minus the log clock."""
+    """Slide the lidar box's GPS track along the drone's. Returns UTC minus the log clock, with how far apart the tracks
+    stay and how well that fixes the time (sigma_s).
+
+    Only the time is needed from this (the box keeps GPS time), so a box whose GPS wanders 20-40 m still matches, if
+    the best time fits far better than a typical one; it is then counted as good to about 2 s instead of half a second."""
     la0, lo0 = float(np.median(log["lat"])), float(np.median(log["lon"]))
     lx, ly = to_local(log["lat"], log["lon"], la0, lo0)
     x, y = to_local(lidar["lat"], lidar["lon"], la0, lo0)
+    window = lambda d: (lidar["t"] > log["t"][0] + d + 15) & (lidar["t"] < log["t"][-1] + d - 5)
+    # Each time tried must overlap at least half as much of the flight as the best-overlapping one: a time that
+    # overlaps only a minute, the drone sitting on the deck, would fit well and mean nothing.
+    need = max(60, 0.5 * max(int(window(d).sum()) for d in np.arange(-LIDAR_SEARCH_S, LIDAR_SEARCH_S + 1, 5.0)))
 
     def cost(d):
-        k = (lidar["t"] > log["t"][0] + d + 15) & (lidar["t"] < log["t"][-1] + d - 5)
-        if k.sum() < 60:
+        k = window(d)
+        if k.sum() < need:
             return np.nan
         q = lidar["t"][k] - d
         ex, ey = x[k] - np.interp(q, log["t"], lx), y[k] - np.interp(q, log["t"], ly)
@@ -95,12 +108,13 @@ def match_lidar_to_log(lidar: dict, log: dict) -> dict | None:
         return float(np.sqrt(np.mean(np.minimum((ex - np.median(ex)) ** 2 + (ey - np.median(ey)) ** 2, 200.0 ** 2))))
 
     try:
-        d, c, typical = _scan(cost, -30, 30)
+        d, c, typical = _scan(cost, -LIDAR_SEARCH_S, LIDAR_SEARCH_S)
     except ValueError:
         return None
-    if typical < 3 * c or c > 15:
+    if typical < 3 * c or c > LIDAR_ROUGH_M:
         return None
-    return {"utc_minus_log_s": round(d, 2), "position_error_m": round(c, 1)}
+    return {"utc_minus_log_s": round(d, 2), "position_error_m": round(c, 1),
+            "sigma_s": LIDAR_SIGMA if c <= LIDAR_FIT_M else LIDAR_ROUGH_SIGMA}
 
 
 _READING = re.compile(r"^\s*(\d{1,2}):(\d\d):(\d\d)(?:\.(\d+))?\s*([AaPp])?\.?[Mm]?\.?\s*$")
@@ -155,7 +169,7 @@ def resolve(clips: list[dict], log_match: dict | None, lidar_match: dict | None,
         camera = {"offset_s": off, "sigma_s": float(np.hypot(TICK_SIGMA if srt else CONTAINER_SIGMA, spread / 2)),
                   "how": f"GPS clock filmed in {', '.join(m[1]['name'] for m in marks)}", "checked": True}
     elif log_match and lidar_match:      # no clock was filmed, but lidar GPS -> log -> SRT reaches the camera
-        camera = {"offset_s": lidar_match["utc_minus_log_s"] - log_match["camera_minus_log_s"], "sigma_s": LIDAR_SIGMA,
+        camera = {"offset_s": lidar_match["utc_minus_log_s"] - log_match["camera_minus_log_s"], "sigma_s": lidar_match.get("sigma_s", LIDAR_SIGMA),
                   "how": "Lidar box's GPS, by way of the flight log", "checked": True}
     else:
         camera = {"offset_s": 0.0, "sigma_s": UNCHECKED_SIGMA, "how": "Camera clock, not checked against GPS",
@@ -193,8 +207,10 @@ def resolve(clips: list[dict], log_match: dict | None, lidar_match: dict | None,
     elif by_motion:
         log = by_motion
     elif lidar_match:
-        log = {"offset_s": lidar_match["utc_minus_log_s"], "sigma_s": LIDAR_SIGMA, "level": "fair",
-               "how": f"Matched to the lidar box's GPS track (within {lidar_match['position_error_m']} m)"}
+        rough = lidar_match.get("sigma_s", LIDAR_SIGMA) > LIDAR_SIGMA
+        log = {"offset_s": lidar_match["utc_minus_log_s"], "sigma_s": lidar_match.get("sigma_s", LIDAR_SIGMA), "level": "fair",
+               "how": f"Matched to the lidar box's GPS track (within {lidar_match['position_error_m']} m"
+                      + ("; its GPS wandered, so to about 2 s)" if rough else ")")}
     else:
         log = {"offset_s": 0.0, "sigma_s": UNCHECKED_SIGMA, "level": "poor", "how": "Flight log's own clock, not checked"}
     notes = []
@@ -205,8 +221,9 @@ def resolve(clips: list[dict], log_match: dict | None, lidar_match: dict | None,
     if lidar_match and log is not None and "lidar" not in log["how"]:
         d = log["offset_s"] - lidar_match["utc_minus_log_s"]
         if abs(d) > 0.5:
-            notes.append(f"The lidar box's timestamps look {abs(d):.1f} s {'late' if d < 0 else 'early'}: its GPS track fits the log"
-                         " best at a different time. Lidar heights are matched by its own track, so they aren't affected.")
+            notes.append(f"The lidar box's GPS time puts the log {abs(d):.1f} s {'later' if d < 0 else 'earlier'} than this. The box keeps"
+                         f" GPS time, so the clock this sync rests on (usually the camera's) is probably {abs(d):.1f} s"
+                         f" {'behind' if d < 0 else 'ahead'}. Lidar heights are matched by the box's own track, so they aren't affected.")
     log = {**log, "notes": notes}
     if log_nudge:
         log["offset_s"] += log_nudge

@@ -158,6 +158,6 @@ def test_local_time_from_where_the_flight_was(tmp_path, make_video):
             f = st["project"]["flights"][0]
             where = f["position_tz"]
             assert where and where["zone"] and f["local_h"] == where["offset_h"]
-            _, st = await call("PATCH", f"flight/{f['id']}", {"local_tz_h": 2})
-            assert st["project"]["flights"][0]["local_h"] == 2
+            s, _ = await call("PATCH", f"flight/{f['id']}", {"local_tz_h": 2})
+            assert s == 400                          # no separate setting: local time is where the flight was
     asyncio.run(go())

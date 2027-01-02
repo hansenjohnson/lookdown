@@ -188,6 +188,11 @@ def test_geometry(tmp_path):
     cal = s.add_measurement({"kind": "calibration", "type": "rod", "clip": "c", "frame": 2850, "media_s": t, "pts": [[1000, 1000], [1000 + px(1.24), 1000]]}, T, CLIPS, "")
     c2 = measure.compute(F, cal, T, {})
     assert c2["error_pct"] == pytest.approx(0, abs=1) and "bearing" not in c2 and c2["object"] == "Calibration rod"
+    # the same pixels on an object on deck 3 m above the water: measured at the deck, 3 m nearer the camera
+    H = F.pose(F.rec["clips"][0], t)["height"]
+    T2 = check_template({**T, "measure": {**T["measure"], "calibration": [{**T["measure"]["calibration"][0], "above_water_m": 3}] + T["measure"]["calibration"][1:]}}, {})
+    c3 = measure.compute(F, cal, T2, {})
+    assert c3["above_water_m"] == 3 and c3["length_m"] == pytest.approx(c2["length_m"] * (H - 3) / H, rel=0.002)
     S = measure.summary(measure.compute_all(F, s, T), T, {a["id"]: "A"})
     assert S["calibration"][0]["error_pct"]["n"] == 1 and {g["type"] for g in S["animals"]} == {"body_condition"}
 

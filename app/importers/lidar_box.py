@@ -40,6 +40,6 @@ def read(path: Path) -> dict:
         raise ValueError("it has no usable rows")
     a = np.array(rows)
     a = a[np.concatenate([[True], np.diff(a[:, 0]) > 0])]
-    valid = ~np.isin(a[:, 3], NO_RETURN_CM) & (a[:, 3] / 100 >= MIN_RANGE_M) & (np.abs(a[:, 4]) < 45)
+    valid = ~np.isin(a[:, 3], NO_RETURN_CM) & (a[:, 3] / 100 >= MIN_RANGE_M)      # an echo (its tilt is judged where it's used)
     return {"t": a[:, 0], "lat": a[:, 1], "lon": a[:, 2], "range_m": a[:, 3] / 100, "tilt": a[:, 4], "valid": valid,
             "meta": {"format": "LidarBox log", "rows": len(a), "skipped": skipped}}

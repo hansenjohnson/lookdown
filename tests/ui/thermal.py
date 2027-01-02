@@ -1,5 +1,7 @@
 """A Mavic 3TA flight (1T): its clip's thermal video, RGB | Thermal above the video, measuring on the thermal video, and
 the thermal camera in Setup › Camera. Uses the project the main walkthrough made."""
+import asyncio
+
 from playwright.async_api import async_playwright
 
 import lib
@@ -94,17 +96,26 @@ async def main():
         check(now != was, "T switches between the RGB and thermal video", [was, now])
         await P.key("t", 2500)
         check(await js("__app.viewer.clip.sensor||'wide'") == was, "… and back")
-        # the camera's clock was on Eastern time in the Atlantic zone: local time changes, the clips don't move
+        # the camera's clock was on Eastern time in the Atlantic zone: local time is where the flight was, by itself
         await P.sub("Sync"); await P.wait(800)
-        before = await js("__app.flight.resolved.sync.clips[__app.cid].utc0")
-        await pg.select_option('[aria-label="Local time zone"]', "-3"); await P.wait(2500)
-        after = await js("[__app.flight.resolved.sync.clips[__app.cid].utc0, __app.flight.local_h, __app.flight.tz_h]")
-        check(after[0] == before and after[1] == -3 and after[2] != -3, "Local time set to UTC−3 without moving the clips", after)
+        z = await js("[__app.flight.local_h, __app.flight.tz_h, __app.flight.tz_from]")
+        check(z[0] == -3 and z[1] == -4 and z[2] == "srt", "local time where the flight was (UTC−3), the camera's clock on UTC−4 from the SRT", z)
         check("(UTC−3)" in await js("document.getElementById('readout')?.textContent || ''"), "the readout's local time in UTC−3")
+        # the camera's zone chosen by hand matches the logs again in that zone; back again, the same log
+        await P.sub("Flight"); await P.wait(1500)
+        log0 = await js("__app.flight.log.path")
+        yes = lambda d: asyncio.ensure_future(d.accept())               # clearing the picture match asks first
+        pg.on("dialog", yes)
+        await pg.select_option('[aria-label="Time zone the camera’s clock was set to"]', "-3"); await P.wait(4000)
+        z = await js("[__app.flight.tz_h, __app.flight.tz_from, (__app.flight.log||{}).path||null]")
+        check(z[0] == -3 and z[1] == "hand", "the camera's zone chosen by hand: matched again in UTC−3", z)
+        await pg.select_option('[aria-label="Time zone the camera’s clock was set to"]', "-4"); await P.wait(4000)
+        z = await js("[__app.flight.tz_h, __app.flight.tz_from, __app.flight.log.path]")
+        check(z[0] == -4 and z[2] == log0 and "Chosen by hand" in await js("document.getElementById('side-body').innerText"), "… and back in UTC−4: the same log, marked as chosen by hand", z)
+        pg.remove_listener("dialog", yes)
         await P.sub("Review"); await P.wait(2500)
         row = await js("[...document.querySelectorAll('.ready-list tr')].map(r=>r.innerText).find(t=>t.includes('Heading')) || ''")
         check("treated as true" in row, "the 3TA's heading taken as true", row)
-        await js("fetch(`/api/flight/${__app.fid}`,{method:'PATCH',headers:{'X-App':'1','Content-Type':'application/json'},body:JSON.stringify({local_tz_h:null})})"); await P.wait(800)
         await pg.click('#view-switch button[data-view="thermal"]'); await P.wait(1500)
         # the project closed (here, or in another window) while a video is on screen: nothing is drawn for it any more
         err = await js("fetch('/api/project/close',{method:'POST',headers:{'X-App':'1'}}).then(r=>r.json()).then(st=>{__app.state=st;"

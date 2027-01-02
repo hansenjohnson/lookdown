@@ -166,6 +166,47 @@ def add_recent(folder: Path) -> None:
     write_json(settings_dir() / "recent.json", [me] + [p for p in recent() if p != me][:9])
 
 
+def forget_recent(folder: Path) -> None:
+    me = str(folder)
+    write_json(settings_dir() / "recent.json", [p for p in recent() if p != me])
+
+
+def to_trash(path: Path) -> None:
+    """Move a folder to the computer's Trash (the Recycle Bin on Windows), so it can be got back. OSError if it can't be."""
+    path = Path(path).resolve()
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                        ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p),
+                        ("lpszProgressTitle", wintypes.LPCWSTR)]
+        # FO_DELETE with FOF_ALLOWUNDO (to the Recycle Bin), no questions, no progress, no error boxes
+        names = ctypes.create_unicode_buffer(str(path) + "\0")          # the list of paths ends with two nulls
+        op = SHFILEOPSTRUCTW(None, 3, ctypes.cast(names, wintypes.LPCWSTR), None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)
+        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted:
+            raise OSError(f"{path.name} couldn't be moved to the Recycle Bin.")
+        return
+    import shutil
+    if sys.platform == "darwin":
+        bin_ = Path.home() / ".Trash"
+        info = None
+    else:                                   # the freedesktop.org Trash, as Linux file managers keep it
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "Trash"
+        bin_, info = base / "files", base / "info"
+        info.mkdir(parents=True, exist_ok=True)
+    bin_.mkdir(parents=True, exist_ok=True)
+    dest, n = bin_ / path.name, 2
+    while dest.exists() or (info and (info / f"{dest.name}.trashinfo").exists()):
+        dest, n = bin_ / f"{path.name} {n}", n + 1
+    if info:
+        from urllib.parse import quote
+        (info / f"{dest.name}.trashinfo").write_text(
+            f"[Trash Info]\nPath={quote(str(path))}\nDeletionDate={datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n", encoding="utf-8")
+    shutil.move(str(path), str(dest))
+
+
 def settings() -> dict:
     """This computer's own choices, such as the annotator's name."""
     got = read_json(settings_dir() / "settings.json", {}, "This computer's settings")

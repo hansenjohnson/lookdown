@@ -133,7 +133,8 @@ def compute(F, m: dict, template: dict, poses: dict) -> dict:
             want.append(("w_left", k, L))
         if R and not st["skipped"]:
             want.append(("w_right", k, R))
-    locs = F.locate(clip, m["media_s"], [q for _, _, q in want], pose=p) if p["position"] else [None] * len(want)
+    up = (calibration_def(template, m["type"]) or {}).get("above_water_m") or 0.0 if m["kind"] == "calibration" else 0.0
+    locs = F.locate(clip, m["media_s"], [q for _, _, q in want], pose=p, above_m=up) if p["position"] else [None] * len(want)
     at = {(r, i): q for (r, i, _), q in zip(want, locs)}
     out["points"] = [{"role": r, "index": i, "x_px": round(q[0], 2), "y_px": round(q[1], 2),
                       **({"lat": round(g["lat"], 8), "lon": round(g["lon"], 8), "east_m": round(g["east"], 3), "north_m": round(g["north"], 3)}
@@ -149,6 +150,7 @@ def compute(F, m: dict, template: dict, poses: dict) -> dict:
         d = calibration_def(template, m["type"]) or {}
         out["object"] = d.get("name", m["type"])
         out["known_m"] = d.get("known_m")
+        out["above_water_m"] = up
         if out["length_m"] is not None and d.get("known_m"):
             out["error_pct"] = round(100 * (out["length_m"] / d["known_m"] - 1), 2)
     if m["type"] == "body_condition":

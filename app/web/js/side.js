@@ -1,7 +1,7 @@
 // Tabs of the Tools pane: Setup (Flight, Sync, Camera), Settings (General, Shortcuts), Export and About. Annotate is in follow.js
 // and measure.js; Metrics and Settings › Annotations in annotate.js; Project in project.js.
 import { changelog, markdown } from './guide.js';
-import { h, api, busy, toast, clock, day, zone, num, dur, MOD, UNIT_CHOICES, DEFAULT_UNITS, fmt, info } from './util.js';
+import { h, api, busy, toast, clock, day, zone, zoneWhy, num, dur, MOD, UNIT_CHOICES, DEFAULT_UNITS, fmt, info } from './util.js';
 import { keyEditor } from './keymap.js';
 import { frameAndClip, whereTo, shown, saveFile } from './clipexport.js';
 
@@ -144,12 +144,16 @@ function heightSection(A) {
         onchange: e => busy(e.target, async () => A.update(await api('flight/' + f.id, { launch_height_m: e.target.value.trim() ? length(e.target.value) : null }, 'PATCH'))) }),
       h('span', {}, 'Method'), h('select', { 'aria-label': 'Altitude method', onchange: e => save({ height_source: e.target.value }, e.target) },
         [['auto', 'Automatic (lidar if it has good readings)'], ['lidar', 'Barometer corrected by lidar'], ['barometer', 'Barometer plus launch height']]
-          .map(([k, n]) => h('option', { value: k, selected: k === f.height_source, disabled: k === 'lidar' && !laser }, n + (k === 'lidar' && !laser ? ' (no lidar)' : ''))))),
+          .map(([k, n]) => h('option', { value: k, selected: k === f.height_source, disabled: k === 'lidar' && !laser }, n + (k === 'lidar' && !laser ? ' (no lidar)' : '')))),
+      f.lidar ? [h('span', {}, 'Lidar tilt'), h('select', { 'aria-label': 'Tilt that corrects the lidar', title: 'Whose tilt turns the laser’s slant range into a height', onchange: e => save({ lidar_tilt: e.target.value }, e.target) },
+        [['aircraft', 'The drone’s pitch and roll (from its log)'], ['box', 'The lidar box’s own tilt reading (as CollatriX)']]
+          .map(([k, n]) => h('option', { value: k, selected: k === (f.lidar_tilt || 'aircraft') }, n)))] : null),
     h('p', {}, ht.source === 'lidar'
-      ? `Using: barometer corrected by lidar. ${ht.used} good lidar readings of ${ht.readings} in flight (${Math.round(100 * ht.used / ht.readings)}%) put the launch point ${num(ht.median, 1)} m above the water (spread ${num(ht.sd, 1)} m).`
+      ? `Using: barometer corrected by lidar. ${ht.used} good lidar readings of ${ht.readings} in flight (${Math.round(100 * ht.used / ht.readings)}%) put the launch point ${num(ht.median, 1)} m above the water (spread ${num(ht.sd, 1)} m), corrected by ${ht.tilt === 'aircraft' ? 'the drone’s' : 'the lidar box’s'} tilt (median ${num(ht.tilt_median_deg, 1)}°)${(f.lidar_tilt || 'aircraft') === 'aircraft' && ht.tilt === 'box' ? ': the log has no pitch and roll for the drone, so the box’s was used' : ''}.`
       : `Using: barometer plus ${num(ht.launch_m, 2)} m for the launch point${ht.launch_assumed ? ' (assumed: enter the height for this vessel)' : ''}.`),
     laser && ht.source !== 'lidar' && h('p', { class: 'muted' }, `The lidar puts the launch point ${num(ht.median, 1)} m above the water.`),
     more('The launch height is the drone’s height above the water when it took off: type it in feet (6 ft) or meters (1.8 m). The barometer gives the height above the launch point; the launch height (or the lidar) puts it above the water.',
+      'The laser reads a slant range when the drone tilts; its range times the cosine of the tilt is the height. The tilt is the drone’s own pitch and roll from its log (cos pitch × cos roll), or the lidar box’s tilt reading (as CollatriX and Dawson et al. use it, leaving out readings tilted 45° or more). The box’s reading comes from its accelerometer alone, which the motors can shake in flight: 20–45° with the drone near level, which pulls every height down.',
       'The timeline’s Height feed shows the height in use, with the lidar’s readings as dots.')];
 }
 
@@ -166,17 +170,10 @@ export function syncTab(A) {
   reading.addEventListener('keydown', e => { if (e.key === 'Enter') mark(e); });
   return [
     h('h2', {}, 'Time zones'),
-    h('div', { class: 'field' },
-      h('span', {}, 'Local time'), h('select', { 'aria-label': 'Local time zone', onchange: e => busy(e.target, async () => A.update(await api('flight/' + f.id, { local_tz_h: e.target.value === '' ? null : +e.target.value }, 'PATCH'))) },
-        h('option', { value: '', selected: f.local_tz_h == null }, f.position_tz ? `Where the flight was: ${f.position_tz.zone.replace(/_/g, ' ')} (${zone(f.position_tz.offset_h)})` : `Same as the camera’s clock (${zone(f.tz_h)})`),
-        ...ZONES.map(z => h('option', { value: String(z), selected: z === f.local_tz_h }, zone(z)))),
-      h('span', {}, 'Camera’s clock'), h('select', { 'aria-label': 'Time zone the camera’s clock was set to', onchange: e => {
-        if (!confirm(`This moves every clip ${Math.abs(+e.target.value - f.tz_h)} h, so its times no longer match the log. Change it only if the clips’ times are wrong by whole hours. To change only the local time shown, use Local time above. Change the camera’s zone?`)) return A.side();
-        busy(e.target, async () => A.update(await api('flight/' + f.id, { tz_h: +e.target.value }, 'PATCH')));
-      } }, ZONES.map(z => h('option', { value: String(z), selected: z === f.tz_h }, zone(z))))),
-    f.position_tz && f.position_tz.offset_h !== f.tz_h ? h('p', { class: 'note' }, `The camera’s clock was on ${zone(f.tz_h)}, but where the flight was (${f.position_tz.zone.replace(/_/g, ' ')}), local time was ${zone(f.position_tz.offset_h)} that day. That’s fine if the clips match the log (a drone often keeps the zone it was last set to); local time is shown as ${zone(f.local_h)}.`) : null,
-    more('Local time is the time where the survey was, shown beside UTC everywhere and in exports. Changing it changes nothing else. By default it is the time zone where the flight log says the flight was, on its date (with daylight saving), from the world’s time zone boundaries (timezone-boundary-builder, © OpenStreetMap contributors, ODbL); over open water, the nearest coast’s within about 300 km.',
-      'The camera’s clock is the zone the drone’s clock (and its SRT) was set to, even if wrongly, such as a drone still on Eastern time in the Atlantic zone. It turns the camera’s clock into UTC, so changing it moves the clips.'),
+    h('p', {}, `Camera’s clock: ${zone(f.tz_h)}. `, h('span', { class: 'muted' }, zoneWhy(f) + ' Change it in Setup › Flight metadata and files.')),
+    h('p', {}, `Local time shown: ${zone(f.local_h)}`, f.position_tz ? h('span', { class: 'muted' }, ` (where the flight was: ${f.position_tz.zone.replace(/_/g, ' ')})`) : h('span', { class: 'muted' }, ' (the camera’s clock: the log has no position)')),
+    more('Local time is the time where the survey was, shown beside UTC everywhere and in exports. It is the time zone where the flight log says the flight was, on its date (with daylight saving), from the world’s time zone boundaries (timezone-boundary-builder, © OpenStreetMap contributors, ODbL); over open water, the nearest coast’s within about 300 km.',
+      'The camera’s clock is the zone the drone’s clock (and its SRT) was set to, even if wrongly, such as a drone still on Eastern time in the Atlantic zone. It turns the camera’s clock into UTC.'),
     h('h3', {}, 'GPS clock'),
     c && [h('div', { class: 'row' }, h('button', { onclick: () => A.viewer.stepFrames(-1) }, '‹ Frame'), h('button', { onclick: () => A.viewer.stepFrames(1) }, 'Frame ›'), reading, h('button', { class: 'primary', onclick: mark }, 'Set')),
       c.anchor ? h('div', { class: 'box on' }, h('p', {}, h('b', {}, 'Set: '), `“${c.anchor.reading}” is ${clock(c.anchor.utc)} UTC, at ${c.anchor.media_s.toFixed(3)} s.`),
@@ -220,20 +217,34 @@ function logFiles(A) {
     } },
     h('option', { value: '' }, 'None'),
     (ready ? list : f[key] ? [{ path: f[key].path, start: null }] : []).map(g => h('option', { value: g.path, selected: g.path === f[key]?.path }, g.start == null ? g.path : label(g))));
+  const use = s => ({ log: s.log?.path || null, lidar: s.lidar?.path || null, vessel: s.vessel?.path || null, tz_h: s.tz_h, created_is_local: s.created_is_local, tz_from: s.tz_from, match_note: s.match_note });
+  // the camera's zone, chosen by hand: the logs are matched again in that zone, and the flight takes what fits
+  const setZone = e => {
+    const z = +e.target.value;
+    if (f.motion && !confirm('The match to the picture’s movement and any nudge were worked out with the old clock, and will be cleared. Change the camera’s zone?')) return A.side();
+    busy(e.target, async () => {
+      const s = await api(`flight/${f.id}/rematch?zone=${z}`);
+      A.update(await api('flight/' + f.id, use(s), 'PATCH')); delete files[f.id];
+      toast(`Camera’s clock set to ${zone(z)}: log ${s.log ? s.log.path.split('/').pop() : 'none'}${s.lidar ? ', lidar ' + s.lidar.path.split('/').pop() : ''}.`);
+    });
+  };
   const again = e => busy(e.target, async () => {
     const s = await api(`flight/${f.id}/rematch`), box = e.target.closest('.box').querySelector('.rematch');
     const same = s.log?.path === f.log?.path && s.lidar?.path === f.lidar?.path && s.vessel?.path === f.vessel?.path && s.tz_h === f.tz_h && s.created_is_local === f.created_is_local;
     box.replaceChildren(h('div', { class: 'box' }, same ? h('p', {}, 'The clips suggest the same log and time zone.' + (s.match_note ? ' Check: ' + s.match_note : '')) : [
       h('p', {}, `The clips as they are now suggest: log ${s.log ? s.log.path.split('/').pop() : 'none'}, lidar log ${s.lidar ? s.lidar.path.split('/').pop() : 'none'}, vessel track ${s.vessel ? s.vessel.path.split('/').pop() : 'none'}, local time ${zone(s.tz_h)}.`),
       s.match_note && h('p', { class: 'note' }, 'Check: ' + s.match_note),
-      h('button', { class: 'primary', onclick: e2 => busy(e2.target, async () => { A.update(await api('flight/' + f.id, { log: s.log?.path || null, lidar: s.lidar?.path || null, vessel: s.vessel?.path || null, tz_h: s.tz_h, created_is_local: s.created_is_local, match_note: s.match_note }, 'PATCH')); delete files[f.id]; }) }, 'Use these')]));
+      h('button', { class: 'primary', onclick: e2 => busy(e2.target, async () => { A.update(await api('flight/' + f.id, use(s), 'PATCH')); delete files[f.id]; }) }, 'Use these')]));
   });
   return h('div', { class: 'box' },
     f.match_note && h('p', { class: 'note' }, 'Check: ' + f.match_note),
-    h('div', { class: 'field' }, h('span', {}, 'Flight log'), choose('log', ready ? got.logs : [], 'Flight log file'),
+    h('div', { class: 'field' }, h('span', {}, 'Camera’s clock'), h('span', {},
+        h('select', { 'aria-label': 'Time zone the camera’s clock was set to', onchange: setZone }, ZONES.map(z => h('option', { value: String(z), selected: z === f.tz_h }, zone(z)))),
+        ' ', h('span', { class: 'muted' }, zoneWhy(f))),
+      h('span', {}, 'Flight log'), choose('log', ready ? got.logs : [], 'Flight log file'),
       h('span', {}, 'Lidar log'), choose('lidar', ready ? got.lidars : [], 'Lidar log file'),
       h('span', {}, 'Vessel track'), choose('vessel', ready ? got.vessels : [], 'Vessel track file')),
-    h('div', { class: 'row' }, h('button', { title: 'Match the clips to a log and time zone again, as when they were found', onclick: again }, 'Match again')), h('div', { class: 'rematch' }),
+    h('div', { class: 'row' }, h('button', { title: 'Guess the camera’s zone and match the clips to a log again, as when they were found', onclick: again }, 'Match again')), h('div', { class: 'rematch' }),
     ready ? more('Logs that overlap this flight’s clips come first. Changing the log clears the match to the picture’s movement and the nudge below. Match again suggests the logs and time zone again, as when the flight was found.') : h('p', { class: 'muted' }, 'Looking for logs in the data folder…'));
 }
 
@@ -292,7 +303,9 @@ export function cameraTab(A) {
       h('span', {}, 'Share of width used'), h('input', { type: 'number', step: '0.001', value: auto ? '' : String(cur.used_width), placeholder: auto ? `by frame rate: ${used}` : '',
         title: by ? `Leave empty to choose it by each clip’s frame rate: ${rule}` : '', onchange: e => set('used_width', e.target.value, e.target) }),
       h('span', {}, 'Distortion'), h('input', { type: 'text', value: cur.dist.join(', '), title: 'k1, k2, p1, p2, k3', onchange: e => set('dist', e.target.value.split(/[,\s]+/).filter(Boolean), e.target) })),
-    h('p', {}, `Horizontal field of view${clip ? ` for ${clip.name}` : ''}: ${fov.toFixed(1)}°. At 30 m, the picture is ${(60 * Math.tan(fov * Math.PI / 360)).toFixed(1)} m wide.`),
+    (() => { const wide = 60 * Math.tan(fov * Math.PI / 360), px = clip?.media.width;      // at 30 m, looking straight down
+      return h('p', {}, `Horizontal field of view${clip ? ` for ${clip.name}` : ''}: ${fov.toFixed(1)}°. At 30 m, the picture is ${wide.toFixed(1)} m wide`
+        + (px ? `, and each pixel covers ${(100 * wide / px).toFixed(1)} cm (ground sampling distance, ${px} pixels across, looking straight down).` : '.')); })(),
     f.camera && h('p', { class: 'muted' }, `Changed for this flight: ${Object.keys(own).map(k => ({ focal_mm: 'focal length', sensor_width_mm: 'sensor width', used_width: 'share of width', dist: 'distortion' }[k] || k)).join(', ')}.`),
     f.camera && h('button', { onclick: e => save({ camera: null }, e.target) }, 'Restore the platform’s values'),
     more(by ? (auto ? `The share of width used is chosen by each clip’s frame rate (${rule}).` : 'The share of width used is set for this flight, for every clip. Empty it to choose it by frame rate again.') +
@@ -462,11 +475,13 @@ function calibrationSection(A) {
     A.state = await api('project/template', t, 'PUT'); await A.ann.load(); A.sync.send('state'); A.side(); toast('Saved. Measurements of it are worked out again.');
   });
   return [h('h2', { style: 'margin-top:20px' }, 'Calibration'),
-    h('h3', {}, 'Objects and known lengths', info('For the whole project. Each calibration measurement shows how far off it is from its object’s known length.')),
+    h('h3', {}, 'Objects and known lengths', info('For the whole project. Each calibration measurement shows how far off it is from its object’s known length. “m up”: how high above the water the object lies (0 for one on the water). An object on a deck is measured at the deck’s height, so a beam or a rod on deck can calibrate too; make one object for each height, such as each vessel’s deck.')),
     h('table', { class: 'defs cal-objects' }, T.measure.calibration.map((c, i) => h('tr', {},
       h('td', {}, h('input', { type: 'text', value: c.name, 'aria-label': 'Object name', onchange: e => save(e.target, L => { L[i].name = e.target.value; }) })),
       h('td', { class: 'nowrap' }, h('input', { type: 'number', step: '0.001', min: '0.001', style: 'width:6em', value: c.known_m == null ? '' : String(c.known_m), placeholder: 'not known',
         'aria-label': `Known length of ${c.name} (m)`, onchange: e => save(e.target, L => { L[i].known_m = e.target.value === '' ? null : +e.target.value; }) }), ' m'),
+      h('td', { class: 'nowrap', title: 'Height above the water where it lies, such as a deck: it is measured at that height' }, h('input', { type: 'number', step: '0.01', min: '0', max: '50', style: 'width:5em', value: c.above_water_m ? String(c.above_water_m) : '', placeholder: '0',
+        'aria-label': `Height of ${c.name} above the water (m)`, onchange: e => save(e.target, L => { L[i].above_water_m = e.target.value === '' ? 0 : +e.target.value; }) }), ' m up'),
       h('td', {}, inUse.has(c.id) ? null : h('button', { 'aria-label': `Remove ${c.name}`, title: 'Remove this object', onclick: e => save(e.target, L => { L.splice(i, 1); }) }, '×'))))),
     h('button', { onclick: e => save(e.target, L => { L.push({ name: `Object ${L.length + 1}`, known_m: null }); }) }, 'Add an object'),
     h('div', { class: 'unlocked', style: 'margin-top:14px' }, A.ann.meas.calTab())];

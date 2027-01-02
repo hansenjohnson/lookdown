@@ -2,6 +2,8 @@
 import asyncio
 import json
 
+import pytest
+
 from aiohttp.test_utils import TestClient, TestServer
 
 from app.server import App
@@ -193,8 +195,9 @@ def test_combined_individuals():
     assert text.splitlines()[0].startswith("egno,flights,measurements,length_m_n,length_m_mean,length_m_sd")
 
 
-def test_local_time_apart_from_the_cameras_clock(tmp_path, make_video):
-    """A drone's clock left on another zone: the local time shown changes, the clips' times (and so the sync) don't."""
+def test_camera_zone_chosen_by_hand(tmp_path, make_video):
+    """The camera's zone, chosen by hand, matches the logs again in that zone (Match again with a zone); setting it moves
+    the clips by whole hours. Local time shown stays where the flight was."""
     d = setup_flight(tmp_path, make_video)
 
     async def go():
@@ -209,12 +212,16 @@ def test_local_time_apart_from_the_cameras_clock(tmp_path, make_video):
             fid, cid = f["id"], f["clips"][0]["id"]
             st = (await call("GET", "state", flight=fid))[1]
             f = st["project"]["flights"][0]
-            assert f["local_h"] == f["tz_h"]
+            assert f["local_h"] == f["tz_h"] and f["tz_from"] in ("place", "srt", "utc")
             before = f["resolved"]["sync"]["clips"][cid]["utc0"]
-            _, st = await call("PATCH", f"flight/{fid}", {"local_tz_h": f["tz_h"] + 1}, fid)
+            _, s = await call("GET", f"flight/{fid}/rematch")
+            assert s["tz_h"] == f["tz_h"] and s["log"] == f["log"] and s["tz_from"] == f["tz_from"]
+            _, s = await call("GET", f"flight/{fid}/rematch?zone={f['tz_h'] + 1}")
+            assert s["tz_h"] == f["tz_h"] + 1 and s["tz_from"] == "hand"
+            assert (await call("GET", f"flight/{fid}/rematch?zone=abc"))[0] == 400
+            _, st = await call("PATCH", f"flight/{fid}", {"tz_h": s["tz_h"], "tz_from": "hand", "created_is_local": True}, fid)
             g = st["project"]["flights"][0]
-            assert g["local_h"] == f["tz_h"] + 1 and g["tz_h"] == f["tz_h"] and g["resolved"]["sync"]["clips"][cid]["utc0"] == before
-            _, st = await call("PATCH", f"flight/{fid}", {"local_tz_h": None}, fid)
-            assert st["project"]["flights"][0]["local_h"] == f["tz_h"]
+            assert g["tz_from"] == "hand" and g["local_h"] == f["local_h"]
+            assert g["resolved"]["sync"]["clips"][cid]["utc0"] == pytest.approx(before - 3600, abs=3)
     asyncio.run(go())
 

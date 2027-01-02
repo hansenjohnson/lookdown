@@ -584,3 +584,85 @@ def test_checking_for_updates(tmp_path, monkeypatch):
                 r = await c.post("/api/updates/check", json={})
                 assert r.status == 400 and "Couldn't reach GitHub" in (await r.json())["error"]
     asyncio.run(go())
+
+
+def test_the_zone_where_the_drone_flew_settles_the_cameras():
+    """AirData keeps the zone of the phone that wrote it (here Eastern, UTC-4); the camera's clock was on local time where
+    the drone flew (the Gulf of St. Lawrence, Atlantic: UTC-3). In the phone's zone the clips would overlap a later
+    flight's log a little; local time puts them in their own log (2025-07-09 5P)."""
+    from app.project import match_log
+    gulf = (47.572, -64.106)
+    logs = [{"path": p, "importer": "airdata", "start": s, "end": e, "local_offset_h": -4.0, "track": [[s, *gulf]]}
+            for p, s, e in [("17-00.csv", 1752094811.5, 1752095949.0), ("16-36.csv", 1752093411.2, 1752094259.4),
+                            ("16-18.csv", 1752092279.95, 1752093009.45)]]
+    clips = [{"media": {"created": c, "duration": d}} for c, d in [(1752081414, 327.6), (1752081743, 327.7), (1752082071, 145.0)]]
+    got = match_log(clips, logs)
+    assert got["log"]["path"] == "16-18.csv" and got["zone"] == -3.0 and got["note"] is None
+    # a camera left on home time (Eastern) that only fits there: still found, with a note to check it
+    only = [{**logs[0], "start": 1752081414 + 4 * 3600 - 30, "end": 1752082216 + 4 * 3600 + 30}]
+    got = match_log(clips, only)
+    assert got["zone"] == -4.0 and "isn't local time where the drone flew (UTC−3)" in got["note"]
+
+
+def test_clock_readings_follow_a_change_of_the_cameras_zone(tmp_path, data):
+    """A filmed GPS clock is read in the camera's zone; when that changes, it's read again from what was typed, and one
+    that no longer fits the camera's clock is taken away with a note."""
+    p = Project.create(tmp_path / "proj", "T", data)
+    p.add_flights(p.scan()["flights"])
+    rec = next(f for f in p.data["flights"] if "1P" in f["name"])
+    c = rec["clips"][0]
+    start = c["media"]["created"] + 3 * 3600                  # 09:49:35 local, UTC-3
+    assert rec["tz_h"] == -3 and rec["created_is_local"]
+    c["anchor"] = {"media_s": 1.0, "utc": start + 1, "reading": "9:49:36 AM", "tz_h": -3.0}
+    p.update_flight(rec["id"], {"tz_h": -4})
+    assert c["anchor"]["utc"] == pytest.approx(start + 3600 + 1, abs=0.01) and "read it again" not in (rec.get("match_note") or "")
+    c["anchor"] = {"media_s": 1.0, "utc": start + 1, "reading": "9:12:00 AM", "tz_h": -3.0}
+    p.update_flight(rec["id"], {"tz_h": -3})
+    assert c["anchor"] is None and "read it again in Setup › Sync" in rec["match_note"]
+    p.update_flight(rec["id"], {"name": "1P again"})          # other changes leave readings alone
+
+
+def test_deleting_a_saved_project(tmp_path, data, monkeypatch):
+    """Project › Saved › Delete: a project in the projects folder goes to the Trash (with a note of where it was, so the
+    file manager can put it back); one opened from another folder only leaves the list; the open one can't be deleted."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+
+    async def go():
+        async with TestClient(TestServer(App().build())) as c:
+            async def post(path, body):
+                r = await c.post("/api/" + path, json=body, headers=H)
+                return r.status, await r.json()
+            await post("project/new", {"name": "Gone", "data_root": str(data)})
+            st = await (await c.get("/api/state", headers=H)).json()
+            gone = st["project"]["folder"]
+            s, r = await post("project/remove", {"folder": gone})
+            assert s == 400 and "Close this project" in r["error"]
+            await post("project/close", {})
+            other = tmp_path / "elsewhere" / "Kept"
+            Project.create(other, "Kept", data)
+            await post("project/open", {"folder": str(other)})
+            await post("project/close", {})
+            st = await (await c.get("/api/state", headers=H)).json()
+            assert {x["name"] for x in st["projects"]} == {"Gone", "Kept"}
+            s, r = await post("project/remove", {"folder": gone})
+            assert s == 200 and r["done"] == "trash" and [x["name"] for x in r["state"]["projects"]] == ["Kept"]
+            trash = tmp_path / "share" / "Trash"
+            assert (trash / "files" / "Gone" / "project.json").is_file() and not Path(gone).exists()
+            assert "Path=" in (trash / "info" / "Gone.trashinfo").read_text()
+            s, r = await post("project/remove", {"folder": str(other)})
+            assert s == 200 and r["done"] == "forgotten" and r["state"]["projects"] == [] and (other / "project.json").is_file()
+    asyncio.run(go())
+
+
+def test_trash_on_a_mac(tmp_path, monkeypatch):
+    """On a Mac a folder goes to ~/.Trash, under another name if one of that name is there already."""
+    from app import config
+    monkeypatch.setattr(config.sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for _ in range(2):
+        d = tmp_path / "P"
+        (d / "annotations").mkdir(parents=True)
+        (d / "project.json").write_text("{}")
+        config.to_trash(d)
+        assert not d.exists()
+    assert sorted(p.name for p in (tmp_path / "home" / ".Trash").iterdir()) == ["P", "P 2"]

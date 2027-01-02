@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -21,9 +21,9 @@ from aiohttp import web
 from . import __version__, annotations, assist, branding, clips, config, diag, markup, measure, media, metrics, motion, native, projectmetrics, review, team, timesync, vessel
 from .annotations import AnnotationError
 from .export import PARTS as EXPORT_PARTS
-from .flight import PLATFORMS, local_h_of, thermal_view
+from .flight import PLATFORMS, local_h_of, parsed, thermal_view
 from .importers import ImportProblem
-from .project import Project, ProjectError, list_folder, list_projects, make_folder
+from .project import Project, ProjectError, list_folder, list_projects, make_folder, remove_project, zone_name
 
 log = logging.getLogger("app.server")
 WEB = Path(__file__).parent / "web"
@@ -33,7 +33,7 @@ EDITS = re.compile(r"^/api/flight/[^/]+/(animals|follows|behaviors|measurements)
 MARKUPS = re.compile(r"^/api/flight/[^/]+/markups(/|$)")
 # what only the lead changes in a team: the flights and their setup, and the annotation definitions (an analyst's are the
 # lead's, as published)
-SETUP = re.compile(r"^/api/(scan|flights|project/(template|ignored|flight-list)|flight/[^/]+(/(clips/[^/]+|reload|motion|review|horizon(/\d+)?|thermal-align(/\d+|/copy)?))?|clip/[^/]+/anchor)$")
+SETUP = re.compile(r"^/api/(scan|flights|project/(template|ignored|flight-list|motion)|flight/[^/]+(/(clips/[^/]+|reload|motion|review|horizon(/\d+)?|thermal-align(/\d+|/copy)?))?|clip/[^/]+/anchor)$")
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -113,6 +113,49 @@ def save_folder(path) -> Path:
     if not os.access(p, os.W_OK):
         raise ProjectError(f"{p} can't be written to.")
     return p
+
+
+PIECE = 8 << 20        # the most of a video sent for one request
+
+
+async def send_pieces(req, path: Path, content_type: str, run) -> web.StreamResponse:
+    """A file for a <video>: each range the browser asks for answered with at most PIECE bytes (it asks again for the
+    rest, as it does while playing anyway), read here rather than sent by the operating system. Windows can't send
+    more than 2 GB at once, and Python asks it to send up to 4 GB, so a browser starting a clip over 2 GB (asking for
+    all of it from the start) got nothing, and the clip wouldn't play. Without a range, the whole file, in pieces."""
+    size = path.stat().st_size
+    head = {"Accept-Ranges": "bytes", "Content-Type": content_type, "Cache-Control": "no-cache"}
+    try:
+        rng = req.http_range if req.headers.get("Range") else None
+    except ValueError:
+        rng = None
+    if rng is None:
+        r = web.StreamResponse(status=200, headers={**head, "Content-Length": str(size)})
+        await r.prepare(req)
+        with open(path, "rb") as fh:
+            while True:
+                data = await run(fh.read, 1 << 20)
+                if not data:
+                    break
+                await r.write(data)
+        await r.write_eof()
+        return r
+    start, stop = rng.start, rng.stop
+    if start is None:                          # the last n bytes (bytes=-n)
+        start, stop = max(0, size + (stop or 0)) if stop and stop < 0 else 0, size
+    elif start < 0:
+        start, stop = max(0, size + start), size
+    stop = size if stop is None else min(stop, size)
+    if start >= size or stop <= start:
+        return web.Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+    stop = min(stop, start + PIECE)
+
+    def read():
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            return fh.read(stop - start)
+    data = await run(read)
+    return web.Response(status=206, body=data, headers={**head, "Content-Range": f"bytes {start}-{start + len(data) - 1}/{size}"})
 
 
 class App:
@@ -316,6 +359,12 @@ class App:
         await self.run(self.need().rename, (await req.json()).get("name", ""))
         return await self.changed()
 
+    async def remove_project(self, req):
+        """Project › Saved › Delete: a project in the projects folder goes to the Trash; one from elsewhere leaves the list."""
+        b = await req.json()
+        how = await self.run(remove_project, str(b.get("folder") or ""), self.project.folder if self.project else None)
+        return reply({"done": how, "state": await self.run(self.state, WANT.get())})
+
     async def relocate(self, req):
         root = Path((await req.json())["data_root"]).expanduser()
         if not root.is_dir():
@@ -345,7 +394,15 @@ class App:
         return reply({**st, "reloaded": got})
 
     async def rematch(self, req):
-        return reply(await self.run(self.need().rematch, req.match_info["id"]))
+        """The log and time zone the clips suggest now; with ?zone=, with the camera's clock in that zone (chosen by hand)."""
+        z = req.query.get("zone")
+        try:
+            zone = None if z in (None, "") else float(z)
+        except ValueError:
+            raise ProjectError("That isn't a time zone.")
+        if zone is not None and not -14 <= zone <= 14:
+            raise ProjectError("That isn't a time zone.")
+        return reply(await self.run(self.need().rematch, req.match_info["id"], zone))
 
     async def files(self, req):
         return reply(await self.run(self.need().files_for, req.match_info["id"]))
@@ -465,9 +522,7 @@ class App:
         src = self.play_source(p, c)
         if not src:
             raise web.HTTPNotFound()
-        r = web.FileResponse(src, chunk_size=1 << 20)
-        r.content_type = "video/mp4"
-        return r
+        return await send_pieces(req, src, "video/mp4", self.run)
 
     async def proxy(self, req):
         p, f, c = self._clip(req)
@@ -538,6 +593,13 @@ class App:
                         break
                 if not res:
                     res = {"ok": False, "why": "The clips and the log don't overlap in flight."}
+                if not res.get("ok"):                  # the wrong log or time zone? try the next best ones on the same clips
+                    job["clip"] = "other logs"
+                    other = self._other_log(p, f, got)
+                    if other:
+                        got, res = other
+                    elif other is not None:
+                        res["why"] += " No other log or time zone fits it either."
                 if res.get("ok"):
                     res["log_at_media0"] = {c["id"]: s0 - res["camera_minus_log_s"] for c, s0, _ in got}
                 res["clips"] = [c["name"] for c, _, _ in got]
@@ -552,6 +614,41 @@ class App:
                 job["error"] = str(e) or type(e).__name__
         self.analysis.submit(work)
         return True
+
+    @staticmethod
+    def _other_log(p, f, got: list):
+        """When the picture's movement doesn't follow the flight's log, try the next best logs and camera zones (as Match
+        again ranks them; only the zone chosen, if it was chosen by hand) on the clips already measured. The first that
+        the picture follows is put in the flight's setup, and (measured clips with their new clock, result) returned.
+        None: nothing else to try; False: nothing else fits."""
+        rec = p.record(f.rec["id"])
+        alts = (p.rematch(rec["id"], rec["tz_h"] if rec.get("tz_from") == "hand" else None) or {}).get("others") or []
+        alts = [a for a in alts if (a["log"]["path"], a["tz_h"], a["created_is_local"]) != ((rec.get("log") or {}).get("path"), rec["tz_h"], rec.get("created_is_local"))]
+        tried = False
+        for a in alts:
+            try:
+                L = parsed("log", a["log"]["importer"], p.path(a["log"]["path"]))
+            except (OSError, ImportProblem):
+                continue
+            moved = []
+            for c, _, m in got:
+                if c["id"] in f.srt:
+                    s0 = f.srt[c["id"]]["meta"]["clock_start"] - a["tz_h"] * 3600
+                else:
+                    s0 = c["media"]["created"] - (a["tz_h"] * 3600 if a["created_is_local"] else 0)
+                moved.append((c, s0, m))
+            res = motion.match([(m, s0, f.camera(c).f * motion.WIDTH / c["media"]["width"]) for c, s0, m in moved], L, 0.0, span=120.0)
+            if res is None:
+                continue
+            tried = True
+            if res["ok"]:
+                old = PurePosixPath((rec.get("log") or {}).get("path") or "none").name
+                p.update_flight(rec["id"], {"log": a["log"]["path"], "lidar": (a["lidar"] or {}).get("path"),
+                                            "vessel": (a["vessel"] or {}).get("path"), "tz_h": a["tz_h"],
+                                            "created_is_local": a["created_is_local"], "tz_from": "picture",
+                                            "match_note": f"The picture's movement didn't follow {old}; it follows this log, with the camera's clock on {zone_name(a['tz_h'])}."})
+                return moved, res
+        return False if tried else None
 
     async def project_motion(self, req):
         """Batch processing: match every flight's log to the picture's movement, one flight after another. GET: how many
@@ -1699,7 +1796,7 @@ class App:
         r.add_get("/", home)
         r.add_static("/static", WEB)
         for m, path, h in (("GET", "alive", alive), ("GET", "{which:guide|changelog}", self.doc), ("GET", "state", self.get_state), ("GET", "fs", self.fs), ("POST", "fs/folder", self.mkdir), ("POST", "pick/folder", self.pick_folder), ("POST", "diagnostics", self.diagnostics), ("POST", "updates/check", self.check_updates), ("POST", "project/new", self.new),
-                           ("POST", "project/open", self.open), ("POST", "project/close", self.close), ("PATCH", "project", self.rename), ("POST", "log", self.page_log), ("POST", "project/relocate", self.relocate),
+                           ("POST", "project/open", self.open), ("POST", "project/close", self.close), ("POST", "project/remove", self.remove_project), ("PATCH", "project", self.rename), ("POST", "log", self.page_log), ("POST", "project/relocate", self.relocate),
                            ("POST", "scan", self.scan), ("GET", "scan", self.scan_progress), ("GET", "flight/{id}/files", self.files),
                            ("DELETE", "flight/{id}/clips/{cid}", self.remove_clip), ("POST", "flight/{id}/reload", self.reload_flight),
                            ("GET", "flight/{id}/rematch", self.rematch),

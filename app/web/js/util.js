@@ -55,6 +55,15 @@ export function clock(utc, tz = 0, ms = 2) {
 }
 export const day = (utc, tz = 0) => utc == null ? '–' : new Date(utc * 1000 + tz * 3600e3).toISOString().slice(0, 10);
 export const zone = tz => 'UTC' + (tz ? (tz < 0 ? '−' : '+') + Math.floor(Math.abs(tz)) + (tz % 1 ? ':30' : '') : '');
+/** Where a flight's camera zone (tz_h) came from, in a sentence. */
+export const zoneWhy = f => ({
+  hand: 'Chosen by hand.',
+  srt: 'From the SRT’s clock beside the video’s UTC time.',
+  utc: 'The videos’ times are UTC, so this only sets the local time shown.',
+  place: 'Local time where the drone took off, on that date.',
+  fit: 'The zone that fits the flight log (not local time where the drone took off).',
+  picture: 'The log and zone that the picture’s movement follows.',
+})[f.tz_from] || 'Worked out when the flight was found.';
 export const dur = s => `${Math.floor(s / 60)}:${p2(Math.floor(s % 60))}`;
 export const num = (x, n = 1, unit = '') => x == null ? '–' : x.toFixed(n).replace('-', '−') + unit;
 
